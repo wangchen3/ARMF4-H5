@@ -2566,6 +2566,7 @@ void KSModbusHmiComm()
 			s_xConfParamMirrorInit = 1;
 			g_stVisuCommData.data_RW.wConfS50 = (uint16_t)(rConfS50Mm * 1000.0f + 0.5f);/* 0.08mm→80 */
 			g_stVisuCommData.data_RW.wConfTau = (uint16_t)(rConfTauSilk + 0.5f);/* τ默认→寄存器(现12, 改宏自动跟随) */
+			g_stVisuCommData.data_RW.wConfErrEn = (uint16_t)xEnableConfErr;/* 开关默认0(跟随模块初值, 屏显与算法一致)|@AI 2026.12.08 */
 		}
 	}
 #endif
@@ -2859,17 +2860,19 @@ void KsUpdateDataRw(uint8_t xHmiToLocal,
 				KSGetDataBit(&i_pstVisuCommData->data_RW.wState_FiberMove, 11), 11);
 
 #if KS_USE_CONF_ERR
-			/*@AI 2026.12.07.154000//置信度参数下发解析(自moonboxpro同款移植; 本架构无观察/接入双开关
-			 *与飞点开关(用户已裁), 故无人机主权开关位, 参数无条件接收):
-			 *wConfS50单位0.001mm有效1~1000, wConfTau单位丝有效1~100, 越界保持原值, 下一圈生效 */
+			/*@AI 2026.12.07.154000//置信度参数下发解析(自moonboxpro同款移植)|@AI 2026.12.08//恢复显示使能开关xEnableConfErr:
+			 *wConfErrEn(3194, 人机xConfErrEn@读写4WUB3194)整字非0=开/0=关;
+			 *wConfS50(3190)单位0.001mm有效1~1000, wConfTau(3191)单位丝有效1~100,
+			 *仅开关开启且范围内才写入, 越界保持原值, 下一圈生效 */
 			{
 				uint16_t wConfS50_RX = i_pstVisuCommData->data_RW.wConfS50;
 				uint16_t wConfTau_RX = i_pstVisuCommData->data_RW.wConfTau;
-				if (wConfS50_RX >= 1 && wConfS50_RX <= 1000)
+				xEnableConfErr = (i_pstVisuCommData->data_RW.wConfErrEn != 0) ? 1 : 0;
+				if (xEnableConfErr && wConfS50_RX >= 1 && wConfS50_RX <= 1000)
 				{
 					rConfS50Mm = (REAL)wConfS50_RX / 1000.0f;//s50输入mm(s=s50时CK置信度C=50%)
 				}
-				if (wConfTau_RX >= 1 && wConfTau_RX <= 100)
+				if (xEnableConfErr && wConfTau_RX >= 1 && wConfTau_RX <= 100)
 				{
 					rConfTauSilk = (REAL)wConfTau_RX;//τ输入丝(12=默认; Qn=100·erf(τ/(√2·jp)))
 				}
@@ -3188,36 +3191,39 @@ void KS_SetData_485(
 	 *F4值源=回拉块把屏策略真值加工进iPosCurHmi; 两机型0141同语义=ARM下发的位置显示值|自F4&H5_using合并 2026.12.8 */
 	i_pstVisuCommData->dynaData_WO_Ex.iPosCur_FiberMove	= i_pstStGlobalParam->iPosCurHmi_FiberMove;
 #if KS_USE_CONF_ERR
-	/*@AI 2026.12.07.154000//只写快速区:置信度显示三字(自moonboxpro KS_SetData_485同款打包逐行移植):
+	/*@AI 2026.12.07.154000//只写快速区:置信度显示三字(自moonboxpro KS_SetData_485同款打包逐行移植)|@AI 2026.12.08//接入xEnableConfErr门控:
 	 *wConfPack(0151)高8位=纵向融合置信度F(0~100四舍五入钳位)|低8位=横向F,
 	 *屏侧脚本自行拆字节:纵向F=wConfPack/256,横向F=wConfPack%256;
 	 *wConfCk(0152)/wConfQn(0153)同款打包(高8=纵向|低8=横向):CK置信度C×100|Qn置信度,
 	 *流无效当圈分量为0,丢失圈保持上次值(ks_conf_err.c记录变量语义);
-	 *本架构仅计算分数不接入误差链、无双开关(用户已裁), 无条件送显(moonboxpro为观察开关bit14=1才送) */
+	 *xEnableConfErr=1(人机xConfErrEn@4WUB3194非0)才打包送显(含环网5#包iConfpackVH), =0三字均填0 */
 	{
 		uint16_t wConfPackTmp = 0;
 		uint16_t wConfCkTmp = 0;
 		uint16_t wConfQnTmp = 0;
 		uint16_t uiConfTmp;
-		uiConfTmp = (uint16_t)(rConfLastRevV + 0.5f);
-		if (uiConfTmp > 100) uiConfTmp = 100;
-		wConfPackTmp = (uint16_t)(uiConfTmp << 8);
-		uiConfTmp = (uint16_t)(rConfLastRevH + 0.5f);
-		if (uiConfTmp > 100) uiConfTmp = 100;
-		wConfPackTmp += uiConfTmp;
-		/* CK/Qn子分数:同款四舍五入+钳位+高低字节打包(纵向在高8位) */
-		uiConfTmp = (uint16_t)(rConfCkLastV + 0.5f);
-		if (uiConfTmp > 100) uiConfTmp = 100;
-		wConfCkTmp = (uint16_t)(uiConfTmp << 8);
-		uiConfTmp = (uint16_t)(rConfCkLastH + 0.5f);
-		if (uiConfTmp > 100) uiConfTmp = 100;
-		wConfCkTmp += uiConfTmp;
-		uiConfTmp = (uint16_t)(rConfQnLastV + 0.5f);
-		if (uiConfTmp > 100) uiConfTmp = 100;
-		wConfQnTmp = (uint16_t)(uiConfTmp << 8);
-		uiConfTmp = (uint16_t)(rConfQnLastH + 0.5f);
-		if (uiConfTmp > 100) uiConfTmp = 100;
-		wConfQnTmp += uiConfTmp;
+		if (xEnableConfErr)
+		{
+			uiConfTmp = (uint16_t)(rConfLastRevV + 0.5f);
+			if (uiConfTmp > 100) uiConfTmp = 100;
+			wConfPackTmp = (uint16_t)(uiConfTmp << 8);
+			uiConfTmp = (uint16_t)(rConfLastRevH + 0.5f);
+			if (uiConfTmp > 100) uiConfTmp = 100;
+			wConfPackTmp += uiConfTmp;
+			/* CK/Qn子分数:同款四舍五入+钳位+高低字节打包(纵向在高8位) */
+			uiConfTmp = (uint16_t)(rConfCkLastV + 0.5f);
+			if (uiConfTmp > 100) uiConfTmp = 100;
+			wConfCkTmp = (uint16_t)(uiConfTmp << 8);
+			uiConfTmp = (uint16_t)(rConfCkLastH + 0.5f);
+			if (uiConfTmp > 100) uiConfTmp = 100;
+			wConfCkTmp += uiConfTmp;
+			uiConfTmp = (uint16_t)(rConfQnLastV + 0.5f);
+			if (uiConfTmp > 100) uiConfTmp = 100;
+			wConfQnTmp = (uint16_t)(uiConfTmp << 8);
+			uiConfTmp = (uint16_t)(rConfQnLastH + 0.5f);
+			if (uiConfTmp > 100) uiConfTmp = 100;
+			wConfQnTmp += uiConfTmp;
+		}
 		i_pstVisuCommData->dynaData_WO_Ex.wConfPack = wConfPackTmp;
 		i_pstVisuCommData->dynaData_WO_Ex.wConfCk = wConfCkTmp;
 		i_pstVisuCommData->dynaData_WO_Ex.wConfQn = wConfQnTmp;

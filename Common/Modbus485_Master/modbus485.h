@@ -560,7 +560,11 @@ typedef struct tagData_RW
 	 *整数量率(1=不放大, 屏上预设1), 0非法保持原值; 业务消费方后续接入, 现先入StGlobalParam同名全局 */
 	uint16_t	wAmplificationFactor_T1;	//(3192)T1路信号放大倍数(默认1)
 	uint16_t	wAmplificationFactor_T2;	//(3193)T2路信号放大倍数(默认1)
-	uint16_t	awRsv_RdWr[47];	//先预留着-双向区域
+	/*@AI 2026.12.08//置信度显示使能开关(人机xConfErrEn@读写4WUB3194, 整字0=关/非0=开):
+	 *控制只写区wConfPack/wConfCk/wConfQn显示(及环网5#包iConfpackVH)与s50/τ参数写入门控 */
+	uint16_t	wConfErrEn;	//(3194)置信度显示使能开关(0=关显0|非0=开送显+允许改s50/τ)
+	uint16_t	awRsv_RdWr[46];	//先预留着-双向区域
+	//2026.12.08 置信度显示使能开关 wConfErrEn|47->46
 	//2026.12.07.175000 放大倍数两字 wAmplificationFactor_T1/T2|49->47
 	//2026.12.07.154000 置信度参数两字 wConfS50/wConfTau|51->49
 	//2026.11.18.113000 旧5字段恢复+按钮字后移|56->51

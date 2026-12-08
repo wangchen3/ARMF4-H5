@@ -34,8 +34,12 @@
  * 0 = 完全回退原行为(本模块不参与编译),恢复本宏重新编译即可 */
 #define KS_USE_CONF_ERR		1
 
-/* 参数输入变量(moonboxpro经485人机下发,本工程暂无人机通道:保留全局供调试器改,
- * 写入后下一圈生效;默认值与moonboxpro一致) */
+/* 参数输入与运行期显示开关(经485人机下发,见modbus485.c; 调试器亦可直接观测/修改):
+ *   xEnableConfErr ← 人机xConfErrEn@读写4WUB3194(默认0=关,显0; 非0=开,送显且允许改s50/τ)
+ *   rConfS50Mm     ← 人机wConfS50@读写4WUB3190(单位0.001mm,有效1~1000,下一圈生效)
+ *   rConfTauSilk   ← 人机wConfTau@读写4WUB3191(单位丝,有效1~100,下一圈生效) */
+extern BYTE xEnableConfErr;		/* 置信度显示使能开关|=1送显wConfPack/wConfCk/wConfQn(含主站iConfpackVH)
+								 * 并允许改s50/τ|=0显示字与主站上传均填0(默认0=上电关闭,人机主权) */
 extern REAL rConfS50Mm;			/* CK一致度尺度s50输入@mm|默认0.08,s=s50时C=50% */
 extern REAL rConfTauSilk;		/* Qn容差τ@丝|Qn=100·erf(τ/(√2·jp)),τ越大对交点
 								 * 抖动越宽容(Qn越易得高分)|默认12 */

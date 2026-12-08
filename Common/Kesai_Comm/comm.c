@@ -1578,6 +1578,27 @@ void KS_FB_FE_COMM_MASTER
 					}
 				}
 				*/
+				//2026.12.08.185116+ 调整实现位置
+				//在发送的时候是写入到结构体变量中的。
+				//如果当前拍通讯的就是6#命令中包含的网络时间则当前更新的这个时间会滞后一个周期.
+				//故在这里强制写入一次
+				//2026.12.7.143422 同步
+				#if GET_NET_TIME
+					static BYTE byIndexV = 0;
+					if(i_pstStParam_PDU_Up->byIDX_V != byIndexV)//误差更新了|记录时间并发送
+						i_pstStGlobalParam->udiNetTime_Send2Main = KS_GetNetTime();//2026.12.5.131616+
+
+					byIndexV = i_pstStParam_PDU_Up->byIDX_V;//备份上一拍的值
+
+					if(i_pstStParam_PDU_Up->byPkgId == 6)//本次通讯的就是带有网络时钟的数据，我们更新下通讯内容
+					{
+						LP_StPdu_Up_06	pstStPdu_Up_06 = (LP_StPdu_Up_06)i_pstStParam_PDU_Up->abyPayload;
+						//强制更新下
+						pstStPdu_Up_06->udiNetTime_Send2Main = i_pstStGlobalParam->udiNetTime_Send2Main;
+					}
+
+
+				#endif
 				i_pstStParam_PDU_Up->wCHK=
 					KS_CRC(
 						&i_pstStParam_PDU_Up->byPkgId,
@@ -1588,14 +1609,7 @@ void KS_FB_FE_COMM_MASTER
 
 				iRtn= GT_RN_UserPCWrNetFPGA((uint32*)i_pstStParam_PDU_Up,0,(uint16_t)dwOFST,wDwordNum_Tmp);
 
-//2026.12.7.143422 同步|自F4&H5_using合并 2026.12.8
-#if GET_NET_TIME
-				static BYTE byIndexV = 0;
-				if(i_pstStParam_PDU_Up->byIDX_V != byIndexV)//误差更新了|记录时间并发送
-					i_pstStGlobalParam->udiNetTime_Send2Main = KS_GetNetTime();//2026.12.5.131616+
 
-				byIndexV = i_pstStParam_PDU_Up->byIDX_V;
-#endif
 				if(iRtn!=0)
 				{
 					;

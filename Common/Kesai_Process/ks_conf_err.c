@@ -76,6 +76,8 @@
 #define KS_CONF_CK_HOLD_C		0.005f	/* "屏上为0"判据:屏上CK=C×100四舍五入,C<0.5%即显示0 */
 
 /* ---------------- 全局参数/记录变量(定义,声明见ks_conf_err.h) ---------------- */
+BYTE xEnableConfErr = 0;	 /* 置信度显示使能开关(人机xConfErrEn@读写4WUB3194,见modbus485.c):
+							  * 默认0=上电关闭(与通讯镜像初值0同步,人机主权);=1送显且允许改s50/τ */
 REAL rConfS50Mm = 0.08f;	 /* s50默认0.08mm */
 REAL rConfTauSilk = KS_CONF_TAU_SILK;/* Qn容差τ@丝|默认12(2026.11.19由5改,现场5偏小压分过严),
 									  * moonboxpro经485下发wConfTau,本工程暂由调试器改 */
