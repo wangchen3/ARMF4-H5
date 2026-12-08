@@ -1,0 +1,25 @@
+# 编译产物
+Debug/
+Release/
+*.o
+*.d
+*.su
+*.cyclo
+*.armbin
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+
+# CubeIDE/STM32CubeMX
+.metadata/
+.settings/language.settings.xml
+*.launch
+
+# Claude/ZCode 本地记忆
+.claude/
+
+# 临时文件
+*.tmp
+*~
