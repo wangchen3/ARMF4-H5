@@ -15,6 +15,7 @@
 //双置信度计算模块(总开关KS_USE_CONF_ERR在此头文件内;自moonboxpro移植,本工程仅
 //每圈计算置信度分数记录于rConfLastRevV/H等变量,不接入误差链)|置信度移植(仅计算) 2026.12.07
 #include "ks_conf_err.h"
+#include "ks_phase_template.h"
 
 
 //计算误差输入明细
@@ -279,6 +280,24 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 		}
 		else
 		{
+			/* 固定光斑的理论模板仅在当前标记几何变化时重建，供新误差算法使用。 */
+			KsPhaseTemplateDirection direction = KS_PHASE_TEMPLATE_UNSUPPORTED;
+			switch (stStCalcParam_In.i_iMarkTypId)
+			{
+				case MARK_TYPE_TRAPE_VFLP:
+				case MARK_TYPE_TRAPE_VFLN:
+				case MARK_TYPE_TRIANGLE_R:
+					direction = KS_PHASE_TEMPLATE_STRAIGHT_FIRST;
+					break;
+				case MARK_TYPE_TRAPE_VBLP:
+				case MARK_TPYE_TRAPE_VBLN:
+				case MARK_TYPE_TRIANGLE_L:
+					direction = KS_PHASE_TEMPLATE_STRAIGHT_LAST;
+					break;
+			}
+			/* 92# 的 C 沿扫描方向，B 垂直于扫描方向。 */
+			KS_PhaseTemplatePrepare(direction,
+					stStCalcParam_In.i_iMarkVLen, stStCalcParam_In.i_iMarkHLen);
 			//重新调用新的计算误差
 			KS_CalcError_ARC(
 					i_puiFineData1,

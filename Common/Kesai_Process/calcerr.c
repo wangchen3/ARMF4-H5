@@ -12,6 +12,118 @@
 #include "led.h"
 #include "KS_FB_VISU.h"
 #include "ks_somefunc.h"
+#include "ks_phase_template.h"
+#include "ks_dwt_time.h"
+
+KsPhaseShadow g_stKsPhaseShadow;
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
+
+static KsPhaseMatch phase_match_signal(const StCalcParam_In *input,
+		const StCalcParam_Out *output, int gate, int channel)
+{
+	const StSignalParsingGroupDetail *const detail = &output->astStSignalParsingGroupDetail[gate];
+	const int edge = g_stKsPhaseTemplate.Direction == KS_PHASE_TEMPLATE_STRAIGHT_LAST;
+	for (int level = 0; level < input->i_iThresNum && level < 3; ++level)
+	{
+		if (detail->abyEdgeCrossPointTotalNumLR[channel][level][edge])
+		{
+			const int negative = GetBit(input->i_wParsingKeyWord, 4 + 2 * gate + channel);
+			return KS_PhaseTemplateMatch(detail->auiFSampData_Filtered[channel],
+					input->i_iEachGatePointsNr, input->i_rSysPrecision,
+					detail->alrEdgeCrossPointPosLR[channel][level][edge],
+					input->alrScopeLevelRatio[level], negative, detail->auiMaxValue[channel]);
+		}
+	}
+	return (KsPhaseMatch){0};
+}
+
+static float phase_position(const KsPhaseMatch *fit, int mark_type)
+{
+	switch (mark_type)
+	{
+	case MARK_TYPE_TRAPE_VFLP:
+	case MARK_TYPE_TRAPE_VFLN:
+		return fit->Leading50;
+	case MARK_TYPE_TRAPE_VBLP:
+	case MARK_TPYE_TRAPE_VBLN:
+		return fit->Trailing50;
+	default:
+		return 0.5f * (fit->Leading50 + fit->Trailing50);
+	}
+}
+
+static KsPhaseShadow phase_shadow_result(const StCalcParam_In *input, const StCalcParam_Out *output)
+{
+	KsPhaseShadow shadow = {0};
+	shadow.Sequence = g_stKsPhaseShadow.Sequence + 1;
+	shadow.FollowOther = input->i_xFlag_Gate_double && input->i_xFlag_Follow_Other_V;
+	shadow.OldError = output->aiVerror_Gate[shadow.FollowOther];
+	shadow.NewError = gc_iValueReferToLost;
+	if (g_stKsPhaseTemplate.Count == 0)
+	{
+		return shadow;
+	}
+
+	const int arrange = input->i_iMarkArrangeId;
+	int first_gate = 0;
+	int second_gate = 0;
+	int first_channel = 0;
+	int second_channel = 1;
+	if (input->i_xFlag_Gate_double)
+	{
+		if (arrange != MARK_ARRANGE_VFOR && arrange != MARK_ARRANGE_VREV)
+		{
+			return shadow;
+		}
+		if (shadow.FollowOther)
+		{
+			if (input->i_byColorId_Cur <= 1)
+			{
+				return shadow;
+			}
+			/* 双波门跟任意色：纵顺用同路 T1，纵逆用同路 T2；第二门减第一门。 */
+			first_gate = 1;
+			first_channel = second_channel = arrange == MARK_ARRANGE_VREV;
+		}
+		else
+		{
+			first_gate = second_gate = arrange == MARK_ARRANGE_VFOR;
+		}
+	}
+	else if (arrange < MARK_ARRANGE_VFOR || arrange > MARK_ARRANGE_HREV)
+	{
+		/* 单标记依赖单独确认的位置基准，本阶段只对比两色纵向误差。 */
+		return shadow;
+	}
+
+	shadow.First = phase_match_signal(input, output, first_gate, first_channel);
+	shadow.Second = phase_match_signal(input, output, second_gate, second_channel);
+	if (shadow.First.Valid && shadow.Second.Valid)
+	{
+		const float first = phase_position(&shadow.First, input->i_iMarkTypId);
+		const float second = phase_position(&shadow.Second, input->i_iMarkTypId);
+		float error = (first - second) * input->i_rSysPrecision * 100.0f;
+		if (shadow.FollowOther)
+		{
+			error += input->i_diGateAbsOffsetPhy -
+					(input->i_byColorId_Cur - 1) * input->i_iStandardMarkSpacings;
+		}
+		if (error > gc_iValueReferToSkipTheHeader && error <= 32767.0f)
+		{
+			shadow.NewError = (int16_t)error;
+			shadow.Valid = 1;
+		}
+	}
+	return shadow;
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
 
 //extern StCalcParam_Use_New stStCalcParam_Use_New;
 uint16_t auiFSampData_Filtered[1500];//滤波后的数据
@@ -1249,6 +1361,17 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 	pstStCalcParam_Out->aiVerror_Gate[1]= (int16_t)pstStCalcParam_In->alrVerrRes_2[1];
 	pstStCalcParam_Out->aiHerror_Gate[0]= (int16_t)pstStCalcParam_In->alrHerrRes_2[0];
 	pstStCalcParam_Out->aiHerror_Gate[1]= (int16_t)pstStCalcParam_In->alrHerrRes_2[1];
+
+	/* 旁路只读本圈数据。旧误差缓冲、丢标状态和主站输出均由原链路生成。 */
+#if defined(__arm__) || defined(__thumb__) || defined(__ARMCC_VERSION)
+	const int dwt_on = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
+	const uint32_t start = dwt_on ? KS_DWT_CYCCNT : 0;
+#endif
+	KsPhaseShadow shadow = phase_shadow_result(pstStCalcParam_In, pstStCalcParam_Out);
+#if defined(__arm__) || defined(__thumb__) || defined(__ARMCC_VERSION)
+	shadow.MatchCycles = dwt_on ? KS_DWT_CYCCNT - start : 0;
+#endif
+	g_stKsPhaseShadow = shadow;
 
 	return 1;
 }
