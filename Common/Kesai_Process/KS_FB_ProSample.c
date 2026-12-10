@@ -17,6 +17,11 @@
 #include "ks_conf_err.h"
 #include "ks_phase_template.h"
 
+/* 临时对比：1 用 iErr_V_Raw_1 上报 V3 纵向误差；0 恢复副字段原用途。 */
+#ifndef KS_PHASE_REPORT_V_RAW_1
+#define KS_PHASE_REPORT_V_RAW_1 1
+#endif
+
 
 //计算误差输入明细
 StCalcParam_In stStCalcParam_In;
@@ -65,6 +70,9 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	//2025.08.23.102325//xi.hy//发送给人机的纵横向误差中间变量
 	int16_t iErr_V_ToHmi =0;
 	int16_t iErr_H_ToHmi =0;
+#if KS_PHASE_REPORT_V_RAW_1
+	int16_t iPhaseErr_V = gc_iValueReferToLost;
+#endif
 	int16_t iGateWidthFinedPt;
 
 	// Yang.zj + 传递宽度信号初始化
@@ -299,11 +307,19 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 			KS_PhaseTemplatePrepare(direction,
 					stStCalcParam_In.i_iMarkVLen, stStCalcParam_In.i_iMarkHLen);
 			//重新调用新的计算误差
-			KS_CalcError_ARC(
+			const int16_t iCalcResult = KS_CalcError_ARC(
 					i_puiFineData1,
 					i_puiFineData2,
 					dwAdrStCalcParam_In,
 					dwAdrStCalcParam_Out);
+#if KS_PHASE_REPORT_V_RAW_1
+			if (iCalcResult > 0 && g_stKsPhaseShadow.Valid)
+			{
+				iPhaseErr_V = g_stKsPhaseShadow.NewError;
+			}
+#else
+			(void)iCalcResult;
+#endif
 #if KS_USE_CONF_ERR
 			//双置信度:每圈老链计算完成后计算置信度分数(CK/Qn/F,信号源为本圈
 			//stStCalcParam_Out的detail结构,详见ks_conf_err.c文件头);本工程仅计算
@@ -420,6 +436,14 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 			iErr_V_ToHmi=stStCalcParam_Out.o_iVResult;//发送给人机的
 
 		}
+
+#if KS_PHASE_REPORT_V_RAW_1
+		/* 本圈有有效 V3 结果时上报，未计算或匹配失败时上报丢失码。 */
+		if (i_iFineSampleFlag)
+		{
+			i_pstStParam_PDU_Up->iErr_V_Raw_1 = iPhaseErr_V;
+		}
+#endif
 
 		if(stStCalcParam_Out.o_iRtn_H!=0)//丢失
 		{
