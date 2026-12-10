@@ -27,7 +27,7 @@
 #if defined(STM32H562xx)
 #define USE_MARK_DETECTION	1
 #else
-#define USE_MARK_DETECTION	0
+#define USE_MARK_DETECTION	1
 #endif
 #endif
 
