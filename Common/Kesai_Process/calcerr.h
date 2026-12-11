@@ -10,6 +10,9 @@
 
 #include "base.h"
 #include "calcerr.h"
+//波形补全对齐模块(总开关KS_USE_WAVE_ALIGN在此头文件内;StCalcParam_Out末尾的o_*_WA独立输出字段受该宏保护。
+//include须无条件保留——宏定义在本头文件内,若包进#if会把宏锁死在未定义(恒0),启用失效)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+#include "ks_wave_align.h"
 
 //ENUM_MarkType
 #define MARK_TYPE_LINE		 1//(*Line Mark|*)
@@ -182,6 +185,18 @@ typedef struct{
 	int16_t aiHerror_Gate[2];//计算所得的真实误差横向-0-跟前色-1-跟任意色
 	StSignalParsingGroupDetail astStSignalParsingGroupDetail[2]		;//(*两组波门内部信号的分析细节|*)
 	float arBase_use[2];//2路使用的基线值@2025.8.8.154110+
+#if KS_USE_WAVE_ALIGN
+	//波形补全对齐额外输出的纵/横向误差(独立变量,结构体仅ARM内部使用;不覆盖原o_iVResult/o_iHResult、
+	//aiVerror_Gate/aiHerror_Gate、alrMidlinePos与alrWidthOfThresholdLevel)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+	int16_t o_iVResult_WA;//波形补全纵向输出误差(丝,独立N幅平均并减修正量;丢失=-32768)
+	int16_t o_iRtn_V_WA;//波形补全纵向返回码(0=有效,-3=丢失,-4=色序异常)
+	int16_t o_aiVerror_Gate_WA[2];//波形补全逐圈原始纵向误差(丝,未平均未减修正:0=跟前色/单波门,1=跟任意色)
+	uint8_t o_abyWA_State[4];//4个通道槽纵向对齐状态(KS_WA_RES_xxx:0学习/旁路,1保持原始,2已对齐/借宽)
+	int16_t o_iHResult_WA;//波形补全横向输出误差(丝,由补全50%切割宽度T1-T2合成,独立N幅平均并减修正量;丢失=-32768)
+	int16_t o_iRtn_H_WA;//波形补全横向返回码(0=有效,-3=丢失)
+	int16_t o_aiHerror_Gate_WA[2];//波形补全逐圈原始横向误差(丝,未平均未减修正:0=跟前色/单波门,1=跟任意色)
+	uint8_t o_abyWA_HState[4];//4个通道槽50%宽度对齐状态(KS_WA_RES_xxx:0学习/旁路,1保持原始50%宽,2已双沿对齐)
+#endif
 }StCalcParam_Out;//(*输出变量*)
 
 typedef struct{

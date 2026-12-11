@@ -15,6 +15,8 @@
 //双置信度计算模块(总开关KS_USE_CONF_ERR在此头文件内;自moonboxpro移植,本工程仅
 //每圈计算置信度分数记录于rConfLastRevV/H等变量,不接入误差链)|置信度移植(仅计算) 2026.12.07
 #include "ks_conf_err.h"
+//波形补全对齐模块(总开关KS_USE_WAVE_ALIGN在此头文件内)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+#include "ks_wave_align.h"
 
 
 //计算误差输入明细
@@ -23,6 +25,14 @@ StCalcParam_In stStCalcParam_In;
 StCalcParam_Out stStCalcParam_Out;
 //飞点剔除输入明细
 StPickOutFakePointIn stStPickOutFakePointIn;
+#if KS_USE_WAVE_ALIGN
+//波形补全额外输出的独立纵/横向误差变量(不覆盖原o_iVResult/o_iHResult/aiVerror_Gate/aiHerror_Gate/iVerror/iHerror)
+//|Yang.zj+用于波形补全对齐 2026.12.03.140421
+INT g_iVResult_WaveAlign = -32768;			//波形补全纵向输出误差(丝,独立截尾/算术平均并减修正量;丢失=-32768)
+INT g_aiVerror_Gate_WaveAlign[2] = {-32768, -32768};	//波形补全逐圈原始纵向误差(丝,未平均未减修正:0=跟前色/单波门,1=跟任意色)
+INT g_iHResult_WaveAlign = -32768;			//波形补全横向输出误差(丝,由补全50%宽度T1-T2合成,独立平均并减修正量;丢失=-32768)
+INT g_aiHerror_Gate_WaveAlign[2] = {-32768, -32768};	//波形补全逐圈原始横向误差(丝,未平均未减修正:0=跟前色/单波门,1=跟任意色)
+#endif
 
 //StCalcParam_Use_New stStCalcParam_Use_New;
 
@@ -271,6 +281,56 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 //	//以上为计算误差锁需要的所有输入全部重新整理2023.5.24.102741
 //	pstStCMD_05= (StCMD_05*)&i_pstStPara_PduBroadcastUp->abyPayload[0];//(*2018.8.22.180717\修复bug|*);
 
+#if KS_USE_WAVE_ALIGN
+	/*波形补全模板复位:工况切换时旧模板不可信,清零重学(RGB切换复位在app.c,波门大跳变复位在calcerr.c)
+	 *①色标排列模式 ②标记形式(前/后沿/中线) ③单/双波门 ④波门精采样点数 ⑤信号极性配置
+	 *⑥实际精度(点距变了,色标点数就变) ⑦波门地址:相对上次变化≥4粗采样点(约30精采样点,超出±32搜索半径的量级)才复位,
+	 *  小变化不Reset——锚位xc按近16圈中位数自己跟上;更大幅跳变另有calcerr.c的"超一个门宽"复位与模块内
+	 *  "近32圈有效率<35%自动重学"兜底|Yang.zj+用于波形补全对齐 2026.12.03.140421
+	 *本工程无StAxisParam:复位条件改读本函数已填好的stStCalcParam_In有效值(与源工程的适配差异,仅接口不涉算法)——
+	 *⑤极性取解析字bit4~7(已含月光宝盒/Pro设备类型反相);⑥精度取rInversedPrecision为0时兜底0.02后的实际值;
+	 *⑧新增设备类型(月光宝盒/Pro)变化复位——双平台特有,信号源与极性处理随之变化|波形补全移植 2026.12.03*/
+	{
+		static INT iMarkArrange_WaPre = -1;
+		static INT iMarkType_WaPre = -1;
+		static BYTE xGateDouble_WaPre = 0xFF;
+		static INT iGatePts_WaPre = -1;
+		static INT iGateSa_WaPre = -32768;
+		static WORD wPolBits_WaPre = 0xFFFF;
+		static REAL lrPrecision_WaPre = -1.0f;
+		static INT iDevType_WaPre = -1;
+		INT iGateSaDiff;
+		WORD wPolBits_Wa= (WORD)(((WORD)GetBit(stStCalcParam_In.i_wParsingKeyWord,4) << 0)
+						  | ((WORD)GetBit(stStCalcParam_In.i_wParsingKeyWord,5) << 1)
+						  | ((WORD)GetBit(stStCalcParam_In.i_wParsingKeyWord,6) << 2)
+						  | ((WORD)GetBit(stStCalcParam_In.i_wParsingKeyWord,7) << 3));
+		iGateSaDiff= (INT)stStCalcParam_In.i_iGateSa - iGateSa_WaPre;
+		if(iGateSaDiff > 2000)
+			iGateSaDiff= iGateSaDiff-4000;
+		else if(iGateSaDiff < -2000)
+			iGateSaDiff= iGateSaDiff+4000;
+		if(iMarkArrange_WaPre != stStCalcParam_In.i_iMarkArrangeId
+			|| iMarkType_WaPre != stStCalcParam_In.i_iMarkTypId
+			|| xGateDouble_WaPre != stStCalcParam_In.i_xFlag_Gate_double
+			|| iGatePts_WaPre != stStCalcParam_In.i_iEachGatePointsNr
+			|| (iGateSa_WaPre != -32768 && ABS(iGateSaDiff) >= 4)
+			|| wPolBits_WaPre != wPolBits_Wa
+			|| lrPrecision_WaPre != stStCalcParam_In.i_rSysPrecision
+			|| iDevType_WaPre != (INT)i_byType_Device)
+		{
+			iMarkArrange_WaPre = stStCalcParam_In.i_iMarkArrangeId;
+			iMarkType_WaPre    = stStCalcParam_In.i_iMarkTypId;
+			xGateDouble_WaPre  = stStCalcParam_In.i_xFlag_Gate_double;
+			iGatePts_WaPre     = stStCalcParam_In.i_iEachGatePointsNr;
+			wPolBits_WaPre     = wPolBits_Wa;
+			lrPrecision_WaPre  = stStCalcParam_In.i_rSysPrecision;
+			iDevType_WaPre     = (INT)i_byType_Device;
+			KS_WaveAlign_ResetAll();
+		}
+		iGateSa_WaPre= (INT)stStCalcParam_In.i_iGateSa;
+	}
+#endif
+
 	if(i_iFineSampleFlag)//开始计算误差
 	{
 		if(i_xFlag_SingleMode)//2022.5.17.152932
@@ -342,6 +402,16 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 			i_pstStGlobalParam->aiVerror_Gate[1]= stStCalcParam_Out.aiVerror_Gate[1];
 			i_pstStGlobalParam->aiHerror_Gate[0]= stStCalcParam_Out.aiHerror_Gate[0];
 			i_pstStGlobalParam->aiHerror_Gate[1]= stStCalcParam_Out.aiHerror_Gate[1];
+#if KS_USE_WAVE_ALIGN
+				//波形补全额外纵/横向误差同步到独立全局变量g_iVResult_WaveAlign / g_iHResult_WaveAlign
+				//(原误差变量一个不碰)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+				g_iVResult_WaveAlign= (stStCalcParam_Out.o_iRtn_V_WA==0) ? stStCalcParam_Out.o_iVResult_WA : -32768;
+				g_aiVerror_Gate_WaveAlign[0]= stStCalcParam_Out.o_aiVerror_Gate_WA[0];
+				g_aiVerror_Gate_WaveAlign[1]= stStCalcParam_Out.o_aiVerror_Gate_WA[1];
+				g_iHResult_WaveAlign= (stStCalcParam_Out.o_iRtn_H_WA==0) ? stStCalcParam_Out.o_iHResult_WA : -32768;
+				g_aiHerror_Gate_WaveAlign[0]= stStCalcParam_Out.o_aiHerror_Gate_WA[0];
+				g_aiHerror_Gate_WaveAlign[1]= stStCalcParam_Out.o_aiHerror_Gate_WA[1];
+#endif
 
 			//获取峰值到轴数据@2025.7.30.092643+
 			i_pstStGlobalParam->uiPeakValue_t1 = stStCalcParam_Out.astStSignalParsingGroupDetail[index_t1].auiMaxValue[0];

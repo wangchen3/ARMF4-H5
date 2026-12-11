@@ -12,6 +12,346 @@
 #include "led.h"
 #include "KS_FB_VISU.h"
 #include "ks_somefunc.h"
+//波形补全对齐模块(总开关KS_USE_WAVE_ALIGN在此头文件内)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+#include "ks_wave_align.h"
+
+#if KS_USE_WAVE_ALIGN
+//原链误差缓冲alrErrorBufferedV[20]/alrErrorBufferedH[20]的维度(基线工程在calcerr.h定义为20;本工程原链硬编码20未定义该宏)
+#ifndef KS_ERRBUF_NUM
+#define KS_ERRBUF_NUM	20
+#endif
+//本工程原链暂无截尾平均(calcbase.h未定义KS_USE_TRIM_AVERAGE):未定义时按0走算术N幅平均,与原链口径一致;
+//日后原链若在calcbase.h定义该宏,并行链自动同步为截尾口径(与基线工程同机制)|波形补全移植 2026.12.03
+#ifndef KS_USE_TRIM_AVERAGE
+#define KS_USE_TRIM_AVERAGE	0
+#endif
+
+/*波形补全并行纵向误差的独立平均状态:与原链alrErrorBufferedV/iBufferedIndexWr/iPushedErrItemsAtLeast等
+ 完全分开,原链变量一个不读不写|Yang.zj+用于波形补全对齐 2026.12.03.140421*/
+typedef struct{
+	float	afBuf[KS_ERRBUF_NUM];	/*独立误差环形缓冲*/
+	short	iWr;					/*写索引*/
+	short	iPushed;				/*已填充计数(封顶窗口)*/
+	short	iLostCnt;				/*连续丢失计数*/
+	uint32_t uiResetSeq;			/*已同步到的模块复位序号(模块复位时本缓冲随之清空)*/
+}KsWaVAvg;
+static KsWaVAvg s_stWaVAvg;
+static KsWaVAvg s_stWaHAvg;	/*波形补全并行横向误差的独立平均缓冲|Yang.zj+用于波形补全对齐 2026.12.03.140421*/
+
+/*波形补全独立平均:语义与原链纵向N幅平均逐条一致(KS_USE_TRIM_AVERAGE=1截尾:窗口=平均幅数+2,去掉1个最大值和
+ 1个最小值,暖机不足4点算术平均;=0原算术平均),只是用独立缓冲;模块复位序号变化时自动清空
+ |Yang.zj+用于波形补全对齐 2026.12.03.140421*/
+//(本工程走算术N幅平均分支;byAvg<=1时直接输出原值,同原链——基线该分支无此保护,byAvg=0时0/0得NaN)|波形补全移植 2026.12.03
+static float ks_wa_average_v(KsWaVAvg *pstA, float fVal, unsigned char byAvg)
+{
+#if KS_USE_TRIM_AVERAGE
+	short iSelNum;//以下4个变量仅截尾分支使用(本工程算术平均分支不编译,加宏保护免-unused告警)|波形补全移植 2026.12.03
+	float lrMax = 0.0f, lrMin = 0.0f, lrTmp;
+#endif
+	short iIdx;
+	short i;
+	float lrSum = 0.0f;
+
+	if(pstA->uiResetSeq != KS_WaveAlign_GetResetSeq())
+	{
+		pstA->uiResetSeq= KS_WaveAlign_GetResetSeq();
+		pstA->iWr= 0;
+		pstA->iPushed= 0;
+		pstA->iLostCnt= 0;
+	}
+	if(fVal == -32768.0f)
+	{
+		pstA->iLostCnt++;
+		if(pstA->iLostCnt>3)//连续丢失3幅重新开始计平均(同原链)
+		{
+			pstA->iWr= 0;
+			pstA->iPushed= 0;
+		}
+		return -32768.0f;
+	}
+	pstA->iLostCnt= 0;
+	if(pstA->iWr>=KS_ERRBUF_NUM)
+	{
+		pstA->iWr= pstA->iWr-KS_ERRBUF_NUM;
+	}
+	pstA->afBuf[pstA->iWr]= fVal;
+	pstA->iWr= pstA->iWr+1;
+
+#if KS_USE_TRIM_AVERAGE
+	if(byAvg<=1)
+	{
+		return fVal;//不平均
+	}
+	iSelNum= (short)byAvg;
+	if(iSelNum> KS_ERRBUF_NUM-2)
+		iSelNum= KS_ERRBUF_NUM-2;
+	iSelNum= iSelNum+2;//实际选取点数=平均幅数+2
+	if(pstA->iPushed< iSelNum)
+	{
+		pstA->iPushed= pstA->iPushed+1;//填充计数,封顶在窗口
+		if(pstA->iPushed< iSelNum)
+			iSelNum= pstA->iPushed;//暖机:窗口内有几个用几个
+	}
+	iIdx= pstA->iWr;
+	for(i=0;i<iSelNum;i++)
+	{
+		iIdx= iIdx-1;
+		if(iIdx<0)
+			iIdx= iIdx+KS_ERRBUF_NUM;
+		lrTmp= pstA->afBuf[iIdx];
+		if(i==0)
+		{
+			lrMax= lrTmp;
+			lrMin= lrTmp;
+		}
+		else
+		{
+			if(lrTmp> lrMax)
+				lrMax= lrTmp;
+			if(lrTmp< lrMin)
+				lrMin= lrTmp;
+		}
+		lrSum= lrSum+lrTmp;
+	}
+	if(iSelNum<4)
+		return lrSum/(float)iSelNum;//暖机:不足4个点直接算术平均
+	return (lrSum-lrMax-lrMin)/(float)(iSelNum-2);//去掉1个最大值和1个最小值后平均
+#else
+	if(byAvg<=1)
+	{
+		return fVal;//不平均(同原链:平均幅数≤1时输出原值)
+	}
+	if(pstA->iPushed<byAvg)
+	{
+		pstA->iPushed= pstA->iPushed+1;
+		return fVal;
+	}
+	iIdx= pstA->iWr;
+	for(i=0;i<(short)byAvg;i++)
+	{
+		iIdx= iIdx-1;
+		if(iIdx<0)
+			iIdx= iIdx+KS_ERRBUF_NUM;
+		lrSum= lrSum+pstA->afBuf[iIdx];
+	}
+	return lrSum/(float)byAvg;
+#endif
+}
+
+/*波形补全并行纵向误差合成:用独立定位副本afMidWA按原链同样的公式(T1位置-T2位置×精度×100,跟任意色加门距减标称
+ 跨度)合成,再走独立平均并减修正量,结果只写o_*_WA独立变量——原链alrVerrRes_2/o_iVResult/aiVerror_Gate一个不动
+ |Yang.zj+用于波形补全对齐 2026.12.03.140421*/
+static void ks_wa_calc_verr_parallel(const StCalcParam_In *pstIn, StCalcParam_Out *pstOut,
+									 const float afMidWA[2][2][3])
+{
+	float afVerr2[2];
+	float fVerr;
+	short iLevel;
+	short iThresNum;
+
+	afVerr2[0]= pstIn->alrVerrRes_2[0];//默认=原链值(单标记等未做并行合成的模式原样带出)
+	afVerr2[1]= pstIn->alrVerrRes_2[1];
+	pstOut->o_iRtn_V_WA= pstOut->o_iRtn_V;
+
+	iThresNum= (short)pstIn->i_iThresNum;
+	if(iThresNum>3)
+		iThresNum= 3;
+
+	if(pstIn->i_xFlag_Gate_double)//双波门
+	{
+		if(pstIn->i_iMarkArrangeId== MARK_ARRANGE_VFOR)
+		{
+			//前一色:T1第二组-T2第二组
+			for(iLevel=0;iLevel<iThresNum;iLevel++)
+			{
+				if(pstOut->astStSignalParsingGroupDetail[1].axThresholdLevelValidFlag[0][iLevel] &&
+					pstOut->astStSignalParsingGroupDetail[1].axThresholdLevelValidFlag[1][iLevel])
+				{
+					afVerr2[0]= (afMidWA[1][0][iLevel]-afMidWA[1][1][iLevel])*pstIn->i_rSysPrecision*100;
+					break;
+				}
+			}
+			//任意色:T1两组自差
+			for(iLevel=0;iLevel<iThresNum;iLevel++)
+			{
+				if(pstOut->astStSignalParsingGroupDetail[1].axThresholdLevelValidFlag[0][iLevel] &&
+					pstOut->astStSignalParsingGroupDetail[0].axThresholdLevelValidFlag[0][iLevel])
+				{
+					if(pstIn->i_byColorId_Cur>1)
+					{
+						afVerr2[1]= (afMidWA[1][0][iLevel]-afMidWA[0][0][iLevel])*pstIn->i_rSysPrecision*100
+							+ (float)pstIn->i_diGateAbsOffsetPhy
+							- (float)(pstIn->i_byColorId_Cur-1)*(float)pstIn->i_iStandardMarkSpacings;
+					}
+					else
+					{
+						afVerr2[1]= -32768;
+						pstOut->o_iRtn_V_WA= -4;
+					}
+					break;
+				}
+			}
+		}
+		else if(pstIn->i_iMarkArrangeId== MARK_ARRANGE_VREV)
+		{
+			//前一色:T1第一组-T2第一组
+			for(iLevel=0;iLevel<iThresNum;iLevel++)
+			{
+				if(pstOut->astStSignalParsingGroupDetail[0].axThresholdLevelValidFlag[0][iLevel] &&
+					pstOut->astStSignalParsingGroupDetail[0].axThresholdLevelValidFlag[1][iLevel])
+				{
+					afVerr2[0]= (afMidWA[0][0][iLevel]-afMidWA[0][1][iLevel])*pstIn->i_rSysPrecision*100;
+					break;
+				}
+			}
+			//任意色:T2两组自差
+			for(iLevel=0;iLevel<iThresNum;iLevel++)
+			{
+				if(pstOut->astStSignalParsingGroupDetail[1].axThresholdLevelValidFlag[1][iLevel] &&
+					pstOut->astStSignalParsingGroupDetail[0].axThresholdLevelValidFlag[1][iLevel])
+				{
+					if(pstIn->i_byColorId_Cur>1)
+					{
+						afVerr2[1]= (afMidWA[1][1][iLevel]-afMidWA[0][1][iLevel])*pstIn->i_rSysPrecision*100
+							+ (float)pstIn->i_diGateAbsOffsetPhy
+							- (float)(pstIn->i_byColorId_Cur-1)*(float)pstIn->i_iStandardMarkSpacings;
+					}
+					else
+					{
+						afVerr2[1]= -32768;
+						pstOut->o_iRtn_V_WA= -4;
+					}
+					break;
+				}
+			}
+		}
+		fVerr= pstIn->i_xFlag_Follow_Other_V ? afVerr2[1] : afVerr2[0];
+	}
+	else//单波门
+	{
+		switch(pstIn->i_iMarkArrangeId)
+		{
+			case MARK_ARRANGE_VFOR: case MARK_ARRANGE_HFOR:
+			case MARK_ARRANGE_VREV: case MARK_ARRANGE_HREV:
+				for(iLevel=0;iLevel<iThresNum;iLevel++)
+				{
+					if(pstOut->astStSignalParsingGroupDetail[0].axThresholdLevelValidFlag[0][iLevel] &&
+						pstOut->astStSignalParsingGroupDetail[0].axThresholdLevelValidFlag[1][iLevel])
+					{
+						afVerr2[0]= (afMidWA[0][0][iLevel]-afMidWA[0][1][iLevel])*pstIn->i_rSysPrecision*100;
+						break;
+					}
+				}
+				break;
+			default://单标记(OMK):确认位置按原链存档,不另做并行合成,原样带出原链值
+				break;
+		}
+		fVerr= afVerr2[0];
+	}
+
+	pstOut->o_aiVerror_Gate_WA[0]= (int16_t)afVerr2[0];
+	pstOut->o_aiVerror_Gate_WA[1]= (int16_t)afVerr2[1];
+
+	fVerr= ks_wa_average_v(&s_stWaVAvg, fVerr, pstIn->i_byAverage_v);
+	if(fVerr == -32768.0f)
+	{
+		pstOut->o_iVResult_WA= -32768;
+		if(pstOut->o_iRtn_V_WA== 0)
+			pstOut->o_iRtn_V_WA= -3;
+	}
+	else
+	{
+		pstOut->o_iVResult_WA= (INT)(fVerr-(float)pstIn->i_iAdjustV);
+		pstOut->o_iRtn_V_WA= 0;
+	}
+}
+
+/*波形补全单路横向误差换算: T1补全50%宽度 - T2补全50%宽度, 保持与原链相同的标型符号、物理换算与梯形斜率比
+ |Yang.zj+用于波形补全对齐 2026.12.03.140421*/
+static float ks_wa_scale_herr(const StCalcParam_In *pstIn, float fW1, float fW2)
+{
+	float fDiff;
+
+	if(pstIn->i_iMarkTypId == MARK_TYPE_LINE)
+		return 0.0f;
+	if(fW1 <= 0.0f || fW2 <= 0.0f)
+		return -32768.0f;
+	fDiff= fW1 - fW2;
+	switch(pstIn->i_iMarkTypId)
+	{
+		case MARK_TYPE_TRAPE_VFLP: case MARK_TYPE_TRAPE_VBLP:
+			break;
+		case MARK_TYPE_TRAPE_VFLN: case MARK_TPYE_TRAPE_VBLN:
+			fDiff= -fDiff;
+			break;
+		default:
+			return 0.0f;
+	}
+	fDiff= fDiff * pstIn->i_rSysPrecision * 100.0f;
+	if(pstIn->i_iMarkHLen != 0 && pstIn->i_iMarkVLen != 0)
+		fDiff= fDiff * (float)pstIn->i_iMarkHLen / (float)pstIn->i_iMarkVLen;
+	return fDiff;
+}
+
+/*波形补全并行横向误差合成: 由独立双沿对齐得到的补全50%切割宽度(T1 - T2)合成, 再走独立截尾/算术平均并减修正量,
+ 结果只写 o_*H*_WA 独立变量——原链 alrHerrRes_2 / o_iHResult / aiHerror_Gate 一个不动
+ |Yang.zj+用于波形补全对齐 2026.12.03.140421*/
+static void ks_wa_calc_herr_parallel(const StCalcParam_In *pstIn, StCalcParam_Out *pstOut,
+									 const float afW50WA[2][2])
+{
+	float afHerr2[2];
+	float fHerr;
+
+	afHerr2[0]= pstIn->alrHerrRes_2[0];
+	afHerr2[1]= pstIn->alrHerrRes_2[1];
+	pstOut->o_iRtn_H_WA= pstOut->o_iRtn_H;
+
+	if(pstIn->i_xFlag_Gate_double)//双波门
+	{
+		if(pstIn->i_iMarkArrangeId == MARK_ARRANGE_VFOR)
+		{
+			afHerr2[0]= ks_wa_scale_herr(pstIn, afW50WA[1][0], afW50WA[1][1]);
+			afHerr2[1]= ks_wa_scale_herr(pstIn, afW50WA[1][0], afW50WA[0][0]);
+		}
+		else if(pstIn->i_iMarkArrangeId == MARK_ARRANGE_VREV)
+		{
+			afHerr2[0]= ks_wa_scale_herr(pstIn, afW50WA[0][0], afW50WA[0][1]);
+			afHerr2[1]= ks_wa_scale_herr(pstIn, afW50WA[1][1], afW50WA[0][1]);
+		}
+		fHerr= pstIn->i_xFlag_Follow_Other_H ? afHerr2[1] : afHerr2[0];
+	}
+	else//单波门
+	{
+		switch(pstIn->i_iMarkArrangeId)
+		{
+			case MARK_ARRANGE_VFOR: case MARK_ARRANGE_HFOR:
+			case MARK_ARRANGE_VREV: case MARK_ARRANGE_HREV:
+				afHerr2[0]= ks_wa_scale_herr(pstIn, afW50WA[0][0], afW50WA[0][1]);
+				break;
+			default://单标记无横向误差
+				afHerr2[0]= -32768.0f;
+				afHerr2[1]= -32768.0f;
+				break;
+		}
+		fHerr= afHerr2[0];
+	}
+
+	pstOut->o_aiHerror_Gate_WA[0]= (int16_t)afHerr2[0];
+	pstOut->o_aiHerror_Gate_WA[1]= (int16_t)afHerr2[1];
+
+	fHerr= ks_wa_average_v(&s_stWaHAvg, fHerr, pstIn->i_byAverage_h);
+	if(fHerr == -32768.0f)
+	{
+		pstOut->o_iHResult_WA= -32768;
+		pstOut->o_iRtn_H_WA= -3;
+	}
+	else
+	{
+		pstOut->o_iHResult_WA= (INT)(fHerr-(float)pstIn->i_iAdjustH);
+		pstOut->o_iRtn_H_WA= 0;
+	}
+}
+#endif
 
 //extern StCalcParam_Use_New stStCalcParam_Use_New;
 uint16_t auiFSampData_Filtered[1500];//滤波后的数据
@@ -45,6 +385,10 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 	int16_t iGrp;
 	StCalcParam_In* pstStCalcParam_In;
 	StCalcParam_Out* pstStCalcParam_Out;
+#if KS_USE_WAVE_ALIGN
+	float afMidline_WA[2][2][3];//波形补全独立纵向定位副本(对齐结果只写这里,不覆盖alrMidlinePos)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+	float afWidth50_WA[2][2];//波形补全独立50%切割宽度副本(供并行横向误差T1-T2用,不覆盖alrWidthOfThresholdLevel)
+#endif
 	float rSampleTime_ms = 0;//2025.11.15.153332+
 
 	//定义结束2023.5.22.160615
@@ -71,6 +415,9 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 			{
 				pstStCalcParam_In->xFlag_OMK0_PosConfirmed = 0;
 			}
+#if KS_USE_WAVE_ALIGN
+			KS_WaveAlign_ResetAll();//波门地址跳变超过一个门宽:色标在门内位置已变,清模板重学|Yang.zj+用于波形补全对齐 2026.12.03.140421
+#endif
 		}
 	}
 	pstStCalcParam_In->iGateSa_Rec = pstStCalcParam_In->i_iGateSa;
@@ -507,6 +854,59 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 					}
 				}
 			} //(*end? 'FOR iLevel:=1 TO i_iThresNum BY 1 DO'*)
+#if KS_USE_WAVE_ALIGN
+			//波形补全并行通道:先把原alrMidlinePos拷进独立副本afMidline_WA,再由对齐模块就地更新副本——
+			//原alrMidlinePos/alrWidthOfThresholdLevel/交点等一个不改;单波门时第二组不参与(槽旁路)
+			//|Yang.zj+用于波形补全对齐 2026.12.03.140421
+				{
+					int iSlot= iGrp*2+iSig;
+					for (iLevel = 0; iLevel < 3; iLevel++)
+					{
+						afMidline_WA[iGrp][iSig][iLevel]=
+							pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].alrMidlinePos[iSig][iLevel];
+					}
+					afWidth50_WA[iGrp][iSig]= -1.0f;
+					pstStCalcParam_Out->o_abyWA_State[iSlot]= KS_WA_RES_BYPASS;
+					pstStCalcParam_Out->o_abyWA_HState[iSlot]= KS_WA_RES_BYPASS;
+					if (iGrp == 0 || pstStCalcParam_In->i_xFlag_Gate_double)
+					{
+						KsWaveAlignIn stWaIn;//各字段下面逐一赋值(3个档位全部赋满)
+						stWaIn.puiFiltered= pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].auiFSampData_Filtered[iSig];
+						stWaIn.iGatePts=    pstStCalcParam_In->i_iEachGatePointsNr;
+						stWaIn.fBase=       pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].alrBase[iSig];
+						stWaIn.xNegPol=     xSignalPolarityIsNegative;
+						stWaIn.iPeakPos=    pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].aiPeakValuePos[iSig];
+						stWaIn.fScope=      pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].alrSignalEffectiveScope[iSig];
+						stWaIn.byThresNum=  pstStCalcParam_In->i_iThresNum;
+						for (iLevel = 0; iLevel < 3; iLevel++)
+						{
+							stWaIn.afRatio[iLevel]=    pstStCalcParam_In->alrScopeLevelRatio[iLevel];
+							stWaIn.axValid[iLevel]=    pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].axThresholdLevelValidFlag[iSig][iLevel];
+							stWaIn.afRawFront[iLevel]= pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].alrEdgeCrossPointPosLR[iSig][iLevel][0];
+							stWaIn.afRawBack[iLevel]=  pstStCalcParam_Out->astStSignalParsingGroupDetail[iGrp].alrEdgeCrossPointPosLR[iSig][iLevel][1];
+						}
+						switch (pstStCalcParam_In->i_iMarkTypId)//标记形式→纵向测位特征 + 登记沿(直角边)|Yang.zj+用于波形补全对齐 2026.12.08.105047
+						{
+							case MARK_TYPE_TRAPE_VFLP: case MARK_TYPE_TRAPE_VFLN://标型2/3: 前沿为直角边
+								stWaIn.byFeatType= KS_WA_FEAT_FRONT;
+								stWaIn.byRegEdge=  KS_WA_REG_FRONT;
+								break;
+							case MARK_TYPE_TRAPE_VBLP: case MARK_TPYE_TRAPE_VBLN://标型4/5: 后沿为直角边
+								stWaIn.byFeatType= KS_WA_FEAT_BACK;
+								stWaIn.byRegEdge=  KS_WA_REG_BACK;
+								break;
+							default://标型1(矩形/线标)及6/7默认前沿为登记沿
+								stWaIn.byFeatType= KS_WA_FEAT_MID;
+								stWaIn.byRegEdge=  KS_WA_REG_FRONT;
+								break;
+						}
+						stWaIn.xNeedWidth= (pstStCalcParam_In->i_iMarkTypId != MARK_TYPE_LINE) ? 1u : 0u;
+						pstStCalcParam_Out->o_abyWA_State[iSlot]=
+							KS_WaveAlign_Process(iSlot, &stWaIn, afMidline_WA[iGrp][iSig], NULL, NULL,
+												 &afWidth50_WA[iGrp][iSig], &pstStCalcParam_Out->o_abyWA_HState[iSlot]);
+					}
+				}
+#endif
 		}
 	}
 
@@ -1249,6 +1649,11 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 	pstStCalcParam_Out->aiVerror_Gate[1]= (int16_t)pstStCalcParam_In->alrVerrRes_2[1];
 	pstStCalcParam_Out->aiHerror_Gate[0]= (int16_t)pstStCalcParam_In->alrHerrRes_2[0];
 	pstStCalcParam_Out->aiHerror_Gate[1]= (int16_t)pstStCalcParam_In->alrHerrRes_2[1];
+#if KS_USE_WAVE_ALIGN
+	//波形补全独立纵/横向误差输出(独立合成+独立截尾/算术平均,只写o_*_WA独立变量,原链输出一个不动)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+	ks_wa_calc_verr_parallel(pstStCalcParam_In, pstStCalcParam_Out, afMidline_WA);
+	ks_wa_calc_herr_parallel(pstStCalcParam_In, pstStCalcParam_Out, afWidth50_WA);
+#endif
 
 	return 1;
 }

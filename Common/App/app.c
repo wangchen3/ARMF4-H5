@@ -32,6 +32,8 @@
 //include必须无条件保留——宏定义在头文件内,若此处也加#if会把宏锁死在未定义(恒0),启用失效)
 //|全自动套印封编译宏(为置信度腾F4 FLASH) 2026.12.07
 #include "markDetection.h"
+//波形补全对齐模块(总开关KS_USE_WAVE_ALIGN在此头文件内;自moonboxpro 8.4基线移植,并行输出独立误差不接入原链;include须无条件保留)|Yang.zj+用于波形补全对齐 2026.12.03.140421
+#include "ks_wave_align.h"
 #include "ks_dwt_time.h"/*DWT耗时测量: 误差检测链路(精采样标志=1→误差产出)@纯头文件无需改工程|自F4&H5_using合并 2026.12.8*/
 #if BSP_CPU_H5
 #include "usart3_comm.h"/*@AI 2026.11.04.095820//xi.hy.AI//串口3(USART3)同步:UR42光纤行走485主站模块(moonboxpro平移,H5专属) */
@@ -444,6 +446,10 @@ void App_Run(void)
 				//写入到fpga@s2025.7.26.155811 修改rgb通道切换控制方式
 				uiValue_RGB = (uint16_t)stStGlobalParam.bySignalSelect;	//低4bit是控制T1当前rgb(b通道)|高4bit是控制T2当前rgb(a通道)
 				iRtnRdID = GT_RN_WriteFPGA(ChangeRGBAdr, &uiValue_RGB);
+#if KS_USE_WAVE_ALIGN
+				//RGB通道切换后信号源波形变化,复位波形补全模板重新学习|Yang.zj+用于波形补全对齐 2026.12.03.140421
+				KS_WaveAlign_ResetAll();
+#endif
 			}
 
 			bySignalSelect_Pre=stStGlobalParam.bySignalSelect;
