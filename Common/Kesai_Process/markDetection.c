@@ -14,6 +14,11 @@
  * 4. 添加更详细的调试信息
  ******************************************************************************/
 #include "markDetection.h"
+#include "KS_FB_OffsetLightAuto.h"
+/* F4 APP 128 KiB，编入联合自调时仅优化本文件尺寸，保留自动套印检测。 */
+#if KS_USE_OFFSET_LIGHT_AUTO && defined(STM32F412Zx) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize ("Os")
+#endif
 /* ================== 版本修改记录(old_v3,2026-08-17) ==================
  * old_v2的3处修改(滑窗float/簇评分平均分优先/初筛阈值固定0.3)之外,
  * 新增第4处修改——簇级三角标门控(见vGateClusterByTriangle):

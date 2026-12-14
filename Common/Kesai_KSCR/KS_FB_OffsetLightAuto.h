@@ -1,0 +1,88 @@
+/* Portable dual-channel offset / source-light controller.
+ * Call from one task only. All times are unsigned 10 ms ticks.
+ * Samples are borrowed for the duration of the input call only. */
+#ifndef KS_FB_OFFSET_LIGHT_AUTO_H
+#define KS_FB_OFFSET_LIGHT_AUTO_H
+#include <stdint.h>
+#ifndef KS_USE_OFFSET_LIGHT_AUTO
+#define KS_USE_OFFSET_LIGHT_AUTO 1
+#endif
+#if KS_USE_OFFSET_LIGHT_AUTO
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { OLA_IDLE_CMD, OLA_COARSE, OLA_FINE, OLA_CANCEL };
+enum { OLA_NONE, OLA_OFFSET, OLA_LIGHT };
+typedef enum {
+    OLA_IDLE, OLA_INIT, OLA_SAMPLE, OLA_CHECK, OLA_RECOVER,
+    OLA_IDENTIFY_OFFSET, OLA_IDENTIFY_LIGHT, OLA_BUILD_MODEL, OLA_CALCULATE,
+    OLA_APPLY, OLA_WAIT_APPLY, OLA_WAIT_STABLE, OLA_VERIFY, OLA_DONE, OLA_ERROR
+} KS_OLA_State;
+typedef enum {
+    OLA_OK, OLA_STOPPED, OLA_OLD_BUSY, OLA_LINK_LOST, OLA_MANUAL,
+    OLA_BAD_GATE, OLA_SELECTION_CHANGED, OLA_NO_MARK, OLA_NEED_COARSE,
+    OLA_BAD_INPUT, OLA_DAC_ERROR, OLA_DAC_TIMEOUT, OLA_FRAME_TIMEOUT,
+    OLA_UNSTABLE, OLA_LIMIT, OLA_NO_RESPONSE, OLA_BAD_MODEL, OLA_NOT_CONVERGED
+} KS_OLA_Error;
+
+typedef struct {
+    uint8_t rgb, bipolar, reverse, device;
+    uint8_t gate, gateCount; /* zero-based gate, count 0 = unsupported */
+    int16_t width, total, start, secondStart;
+} KS_OLA_Selection;
+typedef struct {
+    uint32_t now;
+    uint8_t online, legacyBusy;
+    KS_OLA_Selection selection[2];
+    float offset[2], light[2]; /* V */
+} KS_OLA_ControlInput;
+typedef struct {
+    uint8_t owned, action[2]; /* OLA_NONE / OLA_OFFSET / OLA_LIGHT */
+    float volts[2];
+} KS_OLA_ControlOutput;
+typedef struct {
+    uint32_t now, sequence;
+    const uint8_t *samples[2]; /* selected RGB, raw */
+    uint16_t length;
+} KS_OLA_RoundInput;
+typedef struct {
+    uint32_t now, sequence;
+    const uint16_t *samples[2]; /* physical raw ADC, gates concatenated */
+    uint16_t length; /* valid words per channel, bounded by array capacity */
+} KS_OLA_FineInput;
+typedef struct {
+    uint32_t now;
+    uint8_t channel, action, success;
+    uint16_t code;
+} KS_OLA_DacEvent;
+
+typedef struct {
+    KS_OLA_State state;
+    KS_OLA_Error error;
+    KS_OLA_Selection selection;
+    uint8_t mode, active, action, stableCount, steps, modelMask, retries;
+    uint16_t base, peak, amplitude, rawMin, rawMax, width;
+    uint16_t roundBase, roundLow, roundHigh; /* 4000-point preview, even before a command */
+    uint16_t lowCount, highCount; /* physical rail hits */
+    uint8_t clipLow, clipHigh;    /* normalized background and mark */
+    int16_t initialMv[2], currentMv[2], appliedMv, deltaMv;
+    float a, b, c, d, planOffsetMv, planLightMv;
+    uint32_t sequence, t_request, t_write, t_stable, settleTicks;
+} KS_OLA_Debug;
+
+/* Live Expressions: enable=1 previews new frames until the first command.
+ * Command 1 = coarse, 2 = fine, 3 = cancel. Enable=0 always releases control.
+ * A completed run stays visible until the next start or a disable/enable cycle. */
+extern volatile uint8_t g_byOLA_Enable, g_byOLA_Command;
+extern volatile KS_OLA_Debug g_stOLA_Debug[2];
+void KS_OLA_Init(void);
+void KS_OLA_InputRound(const KS_OLA_RoundInput *input);
+void KS_OLA_InputFine(const KS_OLA_FineInput *input);
+void KS_OLA_Process(const KS_OLA_ControlInput *input, KS_OLA_ControlOutput *output);
+void KS_OLA_DacNotify(const KS_OLA_DacEvent *event);
+#ifdef __cplusplus
+}
+#endif
+#endif
+#endif

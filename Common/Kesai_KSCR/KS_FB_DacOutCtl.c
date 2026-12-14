@@ -10,6 +10,18 @@
 #include "base.h"
 #include "stdlib.h"
 #include "modbus485.h"
+#include "KS_FB_OffsetLightAuto.h"
+#if KS_USE_OFFSET_LIGHT_AUTO
+extern uint32_t App_OLA_Tick(void);
+static void NotifyOLA(uint8_t channel, uint8_t action, uint16_t code, int16_t result)
+{
+    if (g_byOLA_Enable) {
+        KS_OLA_DacEvent event = {App_OLA_Tick(),channel,action,result==0,code};
+        KS_OLA_DacNotify(&event);
+    }
+}
+#endif
+
 
 void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 					float i_rSource_Light_T1,   		//T1光源
@@ -44,12 +56,18 @@ void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 	{
 		wOffSet_T1=i_rOffSet_T1*fCoeff;
 		iRtn = GT_RN_WriteFPGA(ADR_OFFSET_T1, &wOffSet_T1);
+#if KS_USE_OFFSET_LIGHT_AUTO
+        NotifyOLA(0,OLA_OFFSET,wOffSet_T1,iRtn);
+#endif
 	}
 
 	if(i_rSource_Light_T1!=rSource_Light_T1_Pre) //T1光源
 	{
 		wSource_Light_T1=i_rSource_Light_T1*fCoeff;
 		iRtn = GT_RN_WriteFPGA(ADR_SOURCE_LIGHT_T1, &wSource_Light_T1);
+#if KS_USE_OFFSET_LIGHT_AUTO
+        NotifyOLA(0,OLA_LIGHT,wSource_Light_T1,iRtn);
+#endif
 	}
 
 	if(i_rBias_T1!=rBias_T1_Pre) //T1偏置
@@ -68,12 +86,18 @@ void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 	{
 		wOffSet_T2=i_rOffSet_T2*fCoeff;
 		iRtn = GT_RN_WriteFPGA(ADR_OFFSET_T2, &wOffSet_T2);
+#if KS_USE_OFFSET_LIGHT_AUTO
+        NotifyOLA(1,OLA_OFFSET,wOffSet_T2,iRtn);
+#endif
 	}
 
 	if(i_rSource_Light_T2!=rSource_Light_T2_Pre) //T2光源
 	{
 		wSource_Light_T2=i_rSource_Light_T2*fCoeff;
 		iRtn = GT_RN_WriteFPGA(ADR_SOURCE_LIGHT_T2, &wSource_Light_T2);
+#if KS_USE_OFFSET_LIGHT_AUTO
+        NotifyOLA(1,OLA_LIGHT,wSource_Light_T2,iRtn);
+#endif
 	}
 
 	if(i_rBias_T2!=rBias_T2_Pre) //T1偏置
