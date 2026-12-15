@@ -116,8 +116,8 @@ typedef struct{
 			uint32_t Gata_Lock:1; // bit10.波门锁定
 			uint32_t T1Antipolarity_2:1; // bit11.T1反极性-第二个门内
 			uint32_t T2Antipolarity_2:1; // bit12.T2反极性-第二个门内
-			uint32_t bit13:1;
-			uint32_t bit14:1;
+			uint32_t T1_SmallSignal:1; // bit13.T1小信号
+			uint32_t T2_SmallSignal:1; // bit14.T2小信号
 			uint32_t bit15:1;
 			uint32_t bit16:1;
 			uint32_t bit17:1;

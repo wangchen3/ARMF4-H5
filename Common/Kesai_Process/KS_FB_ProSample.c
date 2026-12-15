@@ -7,6 +7,7 @@
 #include "calcerr.h"
 #include "base.h"
 #include "KS_FB_ProSample.h"
+#include "KS_FB_OffsetLightAuto.h"
 #include "comm.h"
 #include "KesaiAPI.h"
 #include "led.h"
@@ -27,6 +28,30 @@
 StCalcParam_In stStCalcParam_In;
 //计算误差输出明细
 StCalcParam_Out stStCalcParam_Out;
+#if KS_USE_OFFSET_LIGHT_AUTO
+extern uint32_t App_OLA_Tick(void);
+
+/* 使用本圈误差链选中的波门。丢标时只要完成了特征计算，也要把弱信号送给自调。
+ * 此处原始点已完成双极性转换，仍未滤波，仅用于检查饱和与门内形状。 */
+static void KsOlaFeedRegistration(const StGlobalParam *p, const uint16_t *t1,
+                                  const uint16_t *t2, uint8_t gate1, uint8_t gate2)
+{
+    static uint32_t sequence;
+    int n=p->iGateWidthFinePt_Act;
+    KS_OLA_FineInput frame={
+        .now=App_OLA_Tick(), .sequence=++sequence, .samples={t1,t2},
+        .length=(n>0 && (unsigned)n<=sizeof p->auiFSDataT1/sizeof(uint16_t)) ? n : 0,
+        .gate={gate1,gate2}
+    };
+    for (int ch=0; ch<2; ++ch) {
+        const StSignalParsingGroupDetail *detail=&stStCalcParam_Out.astStSignalParsingGroupDetail[frame.gate[ch]];
+        frame.baseline[ch]=detail->alrBase[ch];
+        frame.amplitude[ch]=detail->alrSignalEffectiveScope[ch];
+    }
+    KS_OLA_InputFine(&frame);
+}
+#endif
+
 //飞点剔除输入明细
 StPickOutFakePointIn stStPickOutFakePointIn;
 
@@ -104,6 +129,11 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	}
 	//标志位|门内基线|极性
 	stStCalcParam_In.i_wParsingKeyWord=0;
+	// 小信号判标由主站控制，独立于偏移和光源自调。
+	byTemp = stStCalcParam_In.Flag_Ctl.Bits32_Sets.T1_SmallSignal; // dwFlag_Ctl bit13
+	stStCalcParam_In.i_wParsingKeyWord = SetBit(byTemp, stStCalcParam_In.i_wParsingKeyWord, 10);
+	byTemp = stStCalcParam_In.Flag_Ctl.Bits32_Sets.T2_SmallSignal; // dwFlag_Ctl bit14
+	stStCalcParam_In.i_wParsingKeyWord = SetBit(byTemp, stStCalcParam_In.i_wParsingKeyWord, 11);
 
 	//byTemp = GetBit_DWORD(i_pstStGlobalParam->dwFlag_Ctl,1);
 	byTemp = stStCalcParam_In.Flag_Ctl.Bits32_Sets.Baseline_Gate; // 2025.7.28.162643|wei.n|+
@@ -373,6 +403,10 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 				o_alrBase_Fs[0] = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrBase[0]/256;
 				o_alrBase_Fs[1] = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrBase[1]/256;
 			}
+#if KS_USE_OFFSET_LIGHT_AUTO
+            if (g_byOLA_Enable && i_iFineSampleFlag==1 && iCalcResult>0)
+                KsOlaFeedRegistration(i_pstStGlobalParam,i_puiFineData1,i_puiFineData2,index_t1,index_t2);
+#endif
 			i_pstStGlobalParam->aiVerror_Gate[0]= stStCalcParam_Out.aiVerror_Gate[0];
 			i_pstStGlobalParam->aiVerror_Gate[1]= stStCalcParam_Out.aiVerror_Gate[1];
 			i_pstStGlobalParam->aiHerror_Gate[0]= stStCalcParam_Out.aiHerror_Gate[0];

@@ -17,7 +17,8 @@ enum { OLA_NONE, OLA_OFFSET, OLA_LIGHT };
 typedef enum {
     OLA_IDLE, OLA_INIT, OLA_SAMPLE, OLA_CHECK, OLA_RECOVER,
     OLA_IDENTIFY_OFFSET, OLA_IDENTIFY_LIGHT, OLA_BUILD_MODEL, OLA_CALCULATE,
-    OLA_APPLY, OLA_WAIT_APPLY, OLA_WAIT_STABLE, OLA_VERIFY, OLA_DONE, OLA_ERROR
+    OLA_APPLY, OLA_WAIT_APPLY, OLA_WAIT_STABLE, OLA_VERIFY, OLA_DONE, OLA_ERROR,
+    OLA_RESTORE, OLA_SKIPPED
 } KS_OLA_State;
 typedef enum {
     OLA_OK, OLA_STOPPED, OLA_OLD_BUSY, OLA_LINK_LOST, OLA_MANUAL,
@@ -34,6 +35,7 @@ typedef struct {
 typedef struct {
     uint32_t now;
     uint8_t online, legacyBusy;
+    uint8_t smallSignalMask; /* bit0=T1, bit1=T2. Only flagged channels run command 2. */
     KS_OLA_Selection selection[2];
     float offset[2], light[2]; /* V */
 } KS_OLA_ControlInput;
@@ -43,13 +45,17 @@ typedef struct {
 } KS_OLA_ControlOutput;
 typedef struct {
     uint32_t now, sequence;
-    const uint8_t *samples[2]; /* selected RGB, raw */
+    const uint8_t *samples[2]; /* selected RGB, 800 raw bytes or 4000 with stride 5 */
     uint16_t length;
+    uint8_t baselineFresh; /* both selected channels recomputed on this round */
+    uint8_t baseline[2];   /* existing 4000-point baseline, already converted to 0..255 */
 } KS_OLA_RoundInput;
 typedef struct {
     uint32_t now, sequence;
-    const uint16_t *samples[2]; /* physical raw ADC, gates concatenated */
+    const uint16_t *samples[2]; /* unfiltered, already converted to unsigned, gates concatenated */
     uint16_t length; /* valid words per channel, bounded by array capacity */
+    uint8_t gate[2];     /* selected zero-based gate for each channel */
+    float baseline[2], amplitude[2]; /* same-frame registration results in ADC counts */
 } KS_OLA_FineInput;
 typedef struct {
     uint32_t now;
@@ -62,8 +68,15 @@ typedef struct {
     KS_OLA_Error error;
     KS_OLA_Selection selection;
     uint8_t mode, active, action, stableCount, steps, modelMask, retries;
+    /* Coarse: supplied baseline, dominant extremum, absolute excursion. Fine: normalized background, peak, amplitude. */
     uint16_t base, peak, amplitude, rawMin, rawMax, width;
-    uint16_t roundBase, roundLow, roundHigh; /* 4000-point preview, even before a command */
+    float fineBase, fineAmplitude; /* original registration values, before polarity conversion / rounding */
+    uint16_t roundBase, roundLow, roundHigh; /* 4000-point baseline and 800-point rail counts */
+    uint8_t roundMin, roundMax, roundHeight, smallSignal; /* roundHeight = max - min */
+    uint8_t bestValid, restoring, restored;
+    uint16_t bestScore;
+    int16_t bestMv[2]; /* [offset, light], measured operating points */
+    KS_OLA_Error restoreError;
     uint16_t lowCount, highCount; /* physical rail hits */
     uint8_t clipLow, clipHigh;    /* normalized background and mark */
     int16_t initialMv[2], currentMv[2], appliedMv, deltaMv;
@@ -72,11 +85,13 @@ typedef struct {
 } KS_OLA_Debug;
 
 /* Live Expressions: enable=1 previews new frames until the first command.
- * Command 1 = coarse, 2 = fine, 3 = cancel. Enable=0 always releases control.
+ * Command 1 = whole turn, 2 = flagged weak marks, 3 = cancel. Enable=0 always releases control.
  * A completed run stays visible until the next start or a disable/enable cycle. */
 extern volatile uint8_t g_byOLA_Enable, g_byOLA_Command;
 extern volatile KS_OLA_Debug g_stOLA_Debug[2];
 void KS_OLA_Init(void);
+/* Query before processing a new turn. Only active coarse adjustment needs this. */
+uint8_t KS_OLA_NeedsRoundBaseline(void);
 void KS_OLA_InputRound(const KS_OLA_RoundInput *input);
 void KS_OLA_InputFine(const KS_OLA_FineInput *input);
 void KS_OLA_Process(const KS_OLA_ControlInput *input, KS_OLA_ControlOutput *output);

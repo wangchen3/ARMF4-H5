@@ -2268,8 +2268,7 @@ void KSCalcErrParamInter(//入参函数
 	//uint16_t uDoor2Offset;
 	uint8_t uFollowIdV;
 	uint8_t uFollowIdH;
-	uint8_t xSmallSignal_T1;
-	uint8_t xSmallSignal_T2;
+	uint8_t smallSignalMask;
 	uint8_t uSignalType = MARK_IS_10VSIGNAL;
 
 
@@ -2441,11 +2440,9 @@ void KSCalcErrParamInter(//入参函数
 	  pstArcMarkParam->fSmallSignalval_Sample = KSMarkVoltageToValue(SIGNAL_VALUE_SMALL, uSignalType);
 
 
-	xSmallSignal_T1 = GET_BIT32(i_pstStGlobalParam->dwControlBits, 11) ? TRUE : FALSE;
-	xSmallSignal_T2 = GET_BIT32(i_pstStGlobalParam->dwControlBits, 12) ? TRUE : FALSE;
-
-	pstArcErrParam->xSmallSignal_T1 = xSmallSignal_T1;
-	pstArcErrParam->xSmallSignal_T2 = xSmallSignal_T2;//小信号标志
+	smallSignalMask = KS_SMALL_SIGNAL_MASK(i_pstStGlobalParam->dwFlag_Ctl);
+	pstArcErrParam->xSmallSignal_T1 = (smallSignalMask & 1u) != 0;
+	pstArcErrParam->xSmallSignal_T2 = (smallSignalMask & 2u) != 0;
 
 	pstArcMarkParam->uScopeLevelNum = 3;
 	pstArcMarkParam->afScopeLevelRatio[0] = 0.50f;

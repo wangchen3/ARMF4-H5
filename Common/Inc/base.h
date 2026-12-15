@@ -44,6 +44,8 @@
 //CHANNEL_RGB 通道选择信息@包含T1 T2
 //ID =1获取T1当前通道 =2获取T2当前通道@a通道在高4bit|b通道在低4bit@我们定义T1是a通道(高4bit),T2是b通道(低4bit)
 #define GET_CUR_CHANNEL_RGB(CHANNEL_RGB,ID) (ID==2 ? (CHANNEL_RGB & 0x0F) : ((CHANNEL_RGB & 0xF0) >> 4))
+/* 主站 dwFlag_Ctl 的 bit13/14 分别是 T1/T2 小信号，返回 bit0=T1、bit1=T2。 */
+#define KS_SMALL_SIGNAL_MASK(flags) ((uint8_t)(((uint32_t)(flags) >> 13) & 3u))
 #define DEBUG_TEMP
 //2026.12.7.143044 同步|自F4&H5_using合并 2026.12.8
 #define GET_NET_TIME  TRUE //获取网络时钟宏@2026.12.5.151735+
@@ -635,6 +637,8 @@ typedef struct{
 							/bit10.波门锁定 *)
 							/bit11.T1反极性-第二个门内 *)
 							/bit12.T2反极性-第二个门内 *)
+							/bit13.T1小信号 *)
+							/bit14.T2小信号 *)
 							/ *)
 							/bit28.套色方式-CCD/光电眼TRUE为曜光 *)
 							/bit29.压力电机步进快慢选择/TRUE表示快挡位/2021.12.22.165105/hdp *)

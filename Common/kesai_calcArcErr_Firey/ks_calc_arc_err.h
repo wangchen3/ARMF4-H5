@@ -149,8 +149,8 @@ typedef  struct tagArcErrParam
 	float				fAlarm_V;
 	float				fAlarm_H;
 
-	uint8_t             xSmallSignal_T1; // dwControlBits bit11
-	uint8_t             xSmallSignal_T2; // dwControlBits bit12
+	uint8_t             xSmallSignal_T1; // dwFlag_Ctl bit13
+	uint8_t             xSmallSignal_T2; // dwFlag_Ctl bit14
 
 	//从采样配置函数中获取
 	uint16_t			auDoorPos[MAX_SAMPLE_DOOR_NUM];//波门位置值@采样设定的位置

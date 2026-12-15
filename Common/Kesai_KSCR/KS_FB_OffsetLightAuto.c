@@ -3,7 +3,6 @@
 #include "KS_FB_OffsetLightAuto.h"
 #if KS_USE_OFFSET_LIGHT_AUTO
 #include <string.h>
-#include <stddef.h>
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize ("Os")
 #endif
@@ -11,14 +10,15 @@
 /* 首版调试参数，实际光源允许范围、噪声与等待时间需按设备标定。 */
 enum {
     OFFSET_MIN = 1, OFFSET_MAX = 5000, LIGHT_MIN = 0, LIGHT_MAX = 5000,
-    ROUND_POINTS = 4000, BASE_MIN = 30, BASE_MAX = 80,
-    REVERSE_MIN = 118, REVERSE_MAX = 138,
+    ROUND_POINTS = 800, ROUND_FULL = 255, ROUND_MARGIN = 64, ROUND_AMP = 128,
+    ROUND_EDGE = 2, DROWN_SPAN = 30, ROUND_MAX_MV = 100,
+    ROUND_SEARCH_MV = 300, ROUND_FAR = 16,
     FULL = 65532, RAIL = 64, MARGIN = 1024, MIN_MARK = 512,
-    TARGET_B = 6554, TARGET_P = 58982, TOL = 2000,
+    WEAK_LIMIT = 2500, AIM = 3000,
     PROBE = 10, MAX_STEP = 100, MIN_RESPONSE = 48,
-    STABLE_FRAMES = 3, ROUND_NOISE = 3, FINE_NOISE = 384,
+    ROUND_FRAMES = 2, FINE_FRAMES = 3, ROUND_NOISE = 3, FINE_NOISE = 384,
     WAIT_MIN = 10, OBSERVE = 4, DAC_TIMEOUT = 50, FRAME_TIMEOUT = 1000,
-    STABLE_TIMEOUT = 3000, RUN_TIMEOUT = 18000, MAX_STEPS = 48,
+    STABLE_TIMEOUT = 3000, RUN_TIMEOUT = 18000, MAX_STEPS = 30, ROUND_MAX_STEPS = 40,
     MAX_RETRY = 3, MAX_STALL = 5
 };
 enum { CLIP_B = 1, CLIP_P = 2 };
@@ -47,12 +47,73 @@ void KS_OLA_Init(void)
     for (int i=0; i<2; ++i) g_stOLA_Debug[i] = s_stChannel[i].d;
 }
 
+uint8_t KS_OLA_NeedsRoundBaseline(void)
+{
+    if (!g_byOLA_Enable) return 0;
+    for (int i=0; i<2; ++i) {
+        const KS_OLA_Debug *d=&s_stChannel[i].d;
+        if (d->active && d->mode==OLA_COARSE) return 1;
+    }
+    return 0;
+}
+
 static void stop(KS_OLA_ChannelContext *c, KS_OLA_Error error)
 {
     c->d.active = 0;
-    c->d.error = error;
+    if (c->d.restoring) {
+        c->d.restoreError=error;
+        c->d.restoring=0;
+    } else c->d.error = error;
     c->d.state = error ? OLA_ERROR : OLA_DONE;
     c->d.action = OLA_NONE;
+}
+
+/* 仅算法失败时尝试回退。人工接管、切换目标、断链、写异常直接停止。 */
+static void fail(KS_OLA_ChannelContext *c, KS_OLA_Error error)
+{
+    KS_OLA_Debug *d=&c->d;
+    if (!d->bestValid || d->restoring || !d->steps || !d->active) {
+        stop(c,error);
+        return;
+    }
+    d->error=error;
+    d->restoring=1;
+    d->state=OLA_RESTORE;
+}
+
+/* 不依赖波门极性。正向只检查基线下方，反向只检查基线上方。 */
+static int roundMargin(int base, int peak)
+{
+    return peak < base ? ROUND_FULL-base : base;
+}
+
+/* 快速二分只用于整圈和独立基线都贴同一边的情况。部分可见时保留小步限幅。 */
+static int pinned(const KS_OLA_Debug *d)
+{
+    return (d->roundLow==ROUND_POINTS && d->base<ROUND_EDGE) ||
+           (d->roundHigh==ROUND_POINTS && d->base>ROUND_FULL-ROUND_EDGE);
+}
+
+/* 只比较有效实测点，评分越小越好。相同评分保留先前的值。 */
+static void rememberBest(KS_OLA_ChannelContext *c)
+{
+    KS_OLA_Debug *d=&c->d;
+    int score;
+    if (d->mode==OLA_COARSE) {
+        score=limit(ROUND_MARGIN-roundMargin(d->base,d->peak),0,ROUND_MARGIN)
+             +limit(ROUND_AMP-d->amplitude,0,ROUND_AMP);
+        if (c->clip) score+=512;
+        if (c->wholeRail) score+=512;
+    } else {
+        score=limit(WEAK_LIMIT+1-d->amplitude,0,WEAK_LIMIT+1);
+        if (c->clip) score+=4096;
+    }
+    if (!d->bestValid || score<d->bestScore) {
+        d->bestValid=1;
+        d->bestScore=score;
+        d->bestMv[0]=d->currentMv[0];
+        d->bestMv[1]=d->currentMv[1];
+    }
 }
 
 static int gateOK(const KS_OLA_Selection *s);
@@ -75,18 +136,24 @@ static void measure(KS_OLA_ChannelContext *c, uint32_t now, int b, int p, int cl
     KS_OLA_Debug *d = &c->d;
     int fine = d->mode == OLA_FINE;
     int noise = fine ? FINE_NOISE : ROUND_NOISE;
-    int ok = fine ? (!clip && magnitude(b-TARGET_B)<=TOL && magnitude(p-TARGET_P)<=TOL)
-                  : d->selection.reverse ? b>=REVERSE_MIN && b<=REVERSE_MAX
-                                         : b>=BASE_MIN && b<=BASE_MAX;
+    int frames=fine ? FINE_FRAMES : ROUND_FRAMES;
+    int amplitude = fine ? p-b : magnitude(p-b);
+    int ok = !clip && (fine ? d->fineAmplitude>WEAK_LIMIT
+                           : roundMargin(b,p)>=ROUND_MARGIN && amplitude>=ROUND_AMP);
     d->base = b;
     d->peak = p;
-    d->amplitude = p-b;
+    d->amplitude = amplitude;
     d->clipLow = (clip & CLIP_B) != 0;
     d->clipHigh = (clip & CLIP_P) != 0;
     if (!d->mode) return; /* 只观察，不累计验收帧，不进入控制状态。 */
+    /* 粗调偏差明显时一圈即可决定下一步。接近目标、验收、回退仍等两圈。 */
+    if (!fine && !ok && !d->restoring &&
+        (pinned(d) || clip==(CLIP_B|CLIP_P) ||
+         ROUND_MARGIN-roundMargin(b,p)>=ROUND_FAR || ROUND_AMP-amplitude>=ROUND_FAR))
+        frames=1;
     if (!d->stableCount || c->clip != clip || c->inRange != ok ||
         b > c->minB+noise || b+noise < c->maxB ||
-        (fine && (p > c->minP+noise || p+noise < c->maxP))) {
+        p > c->minP+noise || p+noise < c->maxP) {
         c->windowStart = now;
         c->minB = c->maxB = b;
         c->minP = c->maxP = p;
@@ -98,58 +165,78 @@ static void measure(KS_OLA_ChannelContext *c, uint32_t now, int b, int p, int cl
     if (b > c->maxB) c->maxB = b;
     if (p < c->minP) c->minP = p;
     if (p > c->maxP) c->maxP = p;
-    if (d->stableCount < STABLE_FRAMES) ++d->stableCount;
-    if (d->stableCount == STABLE_FRAMES && now-c->windowStart >= OBSERVE) {
+    if (d->stableCount < frames) ++d->stableCount;
+    if (d->stableCount == frames && (!fine || now-c->windowStart >= OBSERVE)) {
         d->t_stable = now;
         d->settleTicks = d->steps ? now - d->t_write : 0;
-        d->state = d->steps ? OLA_VERIFY : OLA_CHECK;
+        if (d->restoring) d->state=OLA_RESTORE;
+        else {
+            rememberBest(c);
+            d->state = d->steps ? OLA_VERIFY : OLA_CHECK;
+        }
     }
 }
 
 void KS_OLA_InputRound(const KS_OLA_RoundInput *in)
 {
     if (!g_byOLA_Enable || !in) return;
-    /* 直方图中位数，保留所有零值。窄色标不会把整圈背景向上拉动。 */
-    static uint16_t hist[256];
     for (int ch=0; ch<2; ++ch) {
         KS_OLA_ChannelContext *c = &s_stChannel[ch];
         KS_OLA_Debug *d = &c->d;
         if ((!d->active && d->mode) || (d->mode == OLA_COARSE && !acceptFrame(c,in->sequence,in->now))) continue;
-        if (!in->samples[ch] || in->length != ROUND_POINTS) { stop(c,OLA_BAD_INPUT); continue; }
-        memset(hist,0,sizeof hist);
-        unsigned mask = d->selection.bipolar ? 128 : 0;
-        for (int j=0; j<ROUND_POINTS; ++j) ++hist[in->samples[ch][j]^mask];
-        int low = hist[0]+hist[1], high = hist[254]+hist[255];
-        c->wholeRail = (low >= ROUND_POINTS*95/100 || high >= ROUND_POINTS*95/100);
+        if (!in->samples[ch] || (in->length != ROUND_POINTS && in->length != 5*ROUND_POINTS)) { stop(c,OLA_BAD_INPUT); continue; }
+        /* 无新基线的圈可用于丢弃混合采样，不能参与粗调决策或稳定计数。 */
+        if (d->mode==OLA_COARSE && !in->baselineFresh) continue;
+        unsigned mask=d->selection.bipolar ? 128 : 0;
+        int stride=in->length/ROUND_POINTS;
+        int low=0,high=0,lo=ROUND_FULL,hi=0;
+        /* 只读 0,5,...,3995，与人机缩放、翻转及滤波无关。基线已转换，不能再翻转。 */
+        for (int j=0;j<ROUND_POINTS;++j) {
+            int x=in->samples[ch][j*stride]^mask;
+            if (x<lo) lo=x;
+            if (x>hi) hi=x;
+            if (x<ROUND_EDGE) ++low;
+            if (x>ROUND_FULL-ROUND_EDGE) ++high;
+        }
+        if (in->baselineFresh) d->roundBase=in->baseline[ch];
         d->roundLow=low; d->roundHigh=high;
-        int b=0,lo=0,hi=255,n=0;
-        while (!hist[lo]) ++lo;
-        while (!hist[hi]) --hi;
-        while ((n+=hist[b]) < ROUND_POINTS/2) ++b;
-        d->roundBase=b;
+        d->roundMin=lo; d->roundMax=hi; d->roundHeight=hi-lo;
+        c->wholeRail=(hi-lo<DROWN_SPAN && (low>=ROUND_POINTS*95/100 || high>=ROUND_POINTS*95/100));
         if (d->mode != OLA_COARSE) continue;
         d->rawMin=lo; d->rawMax=hi;
         d->lowCount=low; d->highCount=high;
-        measure(c,in->now,b,hi,b<=1 ? CLIP_B : b>=254 ? CLIP_P : 0);
+        /* 正反色标共存时，峰谷总跨度只用于观察，不能当作单个色标的幅值。 */
+        int b=d->roundBase;
+        int peak=(b-lo > hi-b) ? lo : hi;
+        measure(c,in->now,b,peak,(low ? CLIP_B : 0) | (high ? CLIP_P : 0));
     }
 }
 
-static int point(const uint16_t *raw, int k, unsigned mask, int reverse)
+static int point(const uint16_t *raw, int k, int reverse)
 {
-    int x = (raw[k] & 0xfffcU) ^ mask;
+    int x = raw[k] & 0xfffcU;
     return reverse ? FULL-x : x;
 }
 
-/* 两侧背景 + 三点中值峰。原始贴边长度另算，不能用平滑后的最大值判饱和。 */
-static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t now)
+/* 误差链已完成双极性转换、基线校正、滤波和正反极性幅值计算。
+ * 模型统一使用向上的色标，只有基线需要按极性翻转。验收使用原浮点幅值。 */
+static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t now,
+                      float baseline, float amplitude)
 {
-    KS_OLA_Debug *d = &c->d;
+    KS_OLA_Debug *d=&c->d;
     int n=d->selection.width, edge=n/16, rev=d->selection.reverse;
-    unsigned mask=d->selection.bipolar ? 32768 : 0;
     int left=0,right=0,lo=FULL,hi=0,low=0,high=0,run=0,maxRun=0;
-    int a=0,b=0,peak=0,tipIndex=0;
+    d->fineBase=baseline;
+    d->fineAmplitude=amplitude;
+    if (!(baseline>=0 && baseline<=FULL && amplitude>=-FULL && amplitude<=FULL)) {
+        stop(c,OLA_BAD_INPUT);
+        return;
+    }
+    float normalized=rev ? FULL-baseline : baseline;
+    int b=(int)(normalized+0.5f);
+    int peak=limit((int)(normalized+amplitude+0.5f),b,FULL);
     for (int k=0; k<n; ++k) {
-        int x=point(raw,k,mask,rev);
+        int x=point(raw,k,rev);
         if (x<lo) lo=x;
         if (x>hi) hi=x;
         if (x<=RAIL) ++low;
@@ -157,46 +244,33 @@ static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t no
         if (run>maxRun) maxRun=run;
         if (k<edge) left+=x;
         if (k>=n-edge) right+=x;
-        int mid = a<x ? limit(b,a,x) : limit(b,x,a);
-        if (k>=2 && mid>peak) { peak=mid; tipIndex=k-1; }
-        a=b; b=x;
     }
     d->rawMin=rev ? FULL-hi : lo;
     d->rawMax=rev ? FULL-lo : hi;
     d->lowCount=rev ? high : low;
     d->highCount=rev ? low : high;
     left/=edge; right/=edge;
-    /* 两边斜率均支持该顶点才保留原始峰值，避免单点噪声及中值削尖。 */
-    for (int t=tipIndex-1; t<=tipIndex+1; ++t) {
-        if (t<2 || t+2>=n) continue;
-        int tip=point(raw,t,mask,rev);
-        if (tip<=peak) continue;
-        int l=point(raw,t-1,mask,rev), r=point(raw,t+1,mask,rev);
-        int dl=l-point(raw,t-2,mask,rev), dr=r-point(raw,t+2,mask,rev);
-        if (tip-l<=dl+FINE_NOISE && tip-r<=dr+FINE_NOISE) peak=tip;
-    }
-    b=(left+right)/2;
     d->base=b; d->peak=peak; d->amplitude=peak>b ? peak-b : 0;
     d->width=0;
     d->clipLow=(lo<=RAIL && low>=edge/2);
     d->clipHigh=(maxRun>=2);
-    if (peak-b<MIN_MARK) {
-        stop(c,c->wholeRail ? OLA_NEED_COARSE : OLA_NO_MARK);
+    if (amplitude<MIN_MARK) {
+        fail(c,c->wholeRail ? OLA_NEED_COARSE : OLA_NO_MARK);
         return;
     }
     int half=(peak+b)/2,first=-1,last=-1;
     /* 单个尖刺不构成另一枚色标。 */
     int previous=0;
     for (int k=0; k<n; ++k) {
-        if (point(raw,k,mask,rev)<half) { previous=0; continue; }
+        if (point(raw,k,rev)<half) { previous=0; continue; }
         if (!previous) { previous=1; continue; }
         if (first<0) first=k-1;
-        else if (k-last>3) { stop(c,OLA_BAD_GATE); return; }
+        else if (k-last>3) { fail(c,OLA_BAD_GATE); return; }
         last=k;
     }
     if (first<edge || last>=n-edge || last-first<2 ||
         magnitude(left-right) > (peak-b)/4+FINE_NOISE) {
-        stop(c,OLA_BAD_GATE);
+        fail(c,OLA_BAD_GATE);
         return;
     }
     d->width=last-first+1;
@@ -216,8 +290,11 @@ void KS_OLA_InputFine(const KS_OLA_FineInput *in)
             c->d.error=OLA_OK;
             c->d.sequence=in->sequence;
         } else if (c->d.mode!=OLA_FINE || !acceptFrame(c,in->sequence,in->now)) continue;
-        if (!in->samples[ch] || in->length!=s->total) { stop(c,OLA_BAD_GATE); continue; }
-        fineFrame(c,in->samples[ch]+s->gate*s->width,in->now);
+        if (!in->samples[ch] || in->length!=s->total || in->gate[ch]!=s->gate) {
+            stop(c,OLA_BAD_GATE);
+            continue;
+        }
+        fineFrame(c,in->samples[ch]+s->gate*s->width,in->now,in->baseline[ch],in->amplitude[ch]);
         if (!c->d.mode) c->d.state=OLA_IDLE;
     }
 }
@@ -229,8 +306,14 @@ static void schedule(KS_OLA_ChannelContext *c, int action, int delta)
     int v=d->currentMv[action-1];
     int next=action==OLA_OFFSET ? limit(v+delta,OFFSET_MIN,OFFSET_MAX)
                                 : limit(v+delta,LIGHT_MIN,LIGHT_MAX);
-    if (next==v) { stop(c,OLA_LIMIT); return; }
-    if (d->steps>=MAX_STEPS) { stop(c,OLA_NOT_CONVERGED); return; }
+    if (d->restoring) next=d->bestMv[action-1];
+    if (d->mode==OLA_COARSE) {
+        int cap=action==OLA_OFFSET && !d->restoring && pinned(d) ? ROUND_SEARCH_MV : ROUND_MAX_MV;
+        next=v+limit(next-v,-cap,cap);
+    }
+    if (next==v) { fail(c,OLA_LIMIT); return; }
+    int maxSteps=d->mode==OLA_COARSE ? ROUND_MAX_STEPS : MAX_STEPS;
+    if (!d->restoring && d->steps>=maxSteps) { fail(c,OLA_NOT_CONVERGED); return; }
     c->beforeB=d->base; c->beforeP=d->peak;
     c->previousClip=c->clip;
     c->target=next;
@@ -239,19 +322,74 @@ static void schedule(KS_OLA_ChannelContext *c, int action, int delta)
     d->state=OLA_APPLY;
 }
 
+/* 一次只恢复一个量，减光优先，增光放在偏移复原后。每次仍等待新帧。 */
+static void restore(KS_OLA_ChannelContext *c)
+{
+    KS_OLA_Debug *d=&c->d;
+    int du=d->bestMv[0]-d->currentMv[0], dv=d->bestMv[1]-d->currentMv[1];
+    if (dv<0 || (!du && dv)) schedule(c,OLA_LIGHT,dv);
+    else if (du) schedule(c,OLA_OFFSET,du);
+    else {
+        d->restored=1;
+        d->restoring=0;
+        stop(c,d->error);
+    }
+}
+
+/* 只补不足的余量。正向保留下侧 64 码，反向保留上侧 64 码。
+ * [lower,upper] 是保持所有观测点不贴边且主色标有足够空间的平移范围。 */
+static void coarse(KS_OLA_ChannelContext *c)
+{
+    KS_OLA_Debug *d=&c->d;
+    int b=d->base, v=d->currentMv[1], u=d->currentMv[0];
+    int lower=ROUND_EDGE-d->roundMin, upper=ROUND_FULL-ROUND_EDGE-d->roundMax;
+    if (d->peak<b) {
+        if (lower<ROUND_EDGE+ROUND_AMP-b) lower=ROUND_EDGE+ROUND_AMP-b;
+        if (upper>ROUND_FULL-ROUND_MARGIN-b) upper=ROUND_FULL-ROUND_MARGIN-b;
+    } else {
+        if (lower<ROUND_MARGIN-b) lower=ROUND_MARGIN-b;
+        if (upper>ROUND_FULL-ROUND_EDGE-ROUND_AMP-b) upper=ROUND_FULL-ROUND_EDGE-ROUND_AMP-b;
+    }
+
+    /* 已到偏移限位且峰端仍截断时，减光仍可能恢复完整色标。 */
+    int peakBlocked=(u<=OFFSET_MIN && d->clipHigh && d->peak>b) ||
+                    (u>=OFFSET_MAX && d->clipLow && d->peak<b);
+    if (c->wholeRail || (!peakBlocked && lower<=upper && (lower>0 || upper<0))) {
+        int shift=c->wholeRail ? (d->roundLow>d->roundHigh ? ROUND_FULL : -ROUND_FULL)
+                               : (lower>0 ? lower : upper);
+        /* 小误差小步修正。保留已排除的电压区间，仅跨过可行区时缩小步长。 */
+        int gap=magnitude(shift);
+        /* 贴边时实际越界深度未知。弱标后续增光还会挤占基线余量。 */
+        if (c->clip) gap=ROUND_FULL;
+        else if (d->amplitude<ROUND_AMP) gap+=limit(ROUND_AMP-d->amplitude,0,32)/2;
+        int stepMv=gap<=2 ? 10 : gap<=8 ? 25 : gap<=20 ? 50 : ROUND_MAX_MV;
+        if (shift>0) c->left=u+1;
+        else c->right=u-1;
+        if (c->left>c->right) { fail(c,OLA_LIMIT); return; }
+        int goal=limit(u+(shift>0 ? stepMv : -stepMv),OFFSET_MIN,OFFSET_MAX);
+        /* 排除当前电压后取剩余区间中点，实际下发仍由 schedule 限幅。 */
+        if (pinned(d) || goal<c->left || goal>c->right) goal=(c->left+c->right)/2;
+        schedule(c,OLA_OFFSET,goal-u);
+        return;
+    }
+
+    /* 无法平移容纳时才减光。幅值不足才增光，够用即停。 */
+    int pct;
+    if (peakBlocked || lower>upper) pct=(peakBlocked || lower-upper>20) ? -10 : -5;
+    else if (d->amplitude<ROUND_AMP) {
+        int missing=ROUND_AMP-d->amplitude;
+        pct=missing<=8 ? 2 : missing<=32 ? 5 : 10;
+    } else { stop(c,OLA_OK); return; }
+    int amount=(v*magnitude(pct)+50)/100;
+    if (!amount) amount=v ? 1 : PROBE;
+    schedule(c,OLA_LIGHT,pct>0 ? amount : -amount);
+}
+
 static void recover(KS_OLA_ChannelContext *c)
 {
     KS_OLA_Debug *d=&c->d;
     int u=d->currentMv[0], b=d->base, rev=d->selection.reverse;
-    if (d->mode==OLA_COARSE) {
-        int aim=rev ? (REVERSE_MIN+REVERSE_MAX)/2 : (BASE_MIN+BASE_MAX)/2;
-        if (b<aim) c->left=u+1; else c->right=u-1;
-        if (c->left>c->right) { stop(c,OLA_LIMIT); return; }
-        int next=(c->left+c->right)/2;
-        if (!c->clip) next=limit(u+limit((aim-b)*4,-MAX_STEP,MAX_STEP),c->left,c->right);
-        schedule(c,OLA_OFFSET,next-u);
-        return;
-    }
+    if (d->mode==OLA_COARSE) { coarse(c); return; }
     d->modelMask=0;
     c->returning=c->independent=c->probing=0;
     int shift=0;
@@ -270,7 +408,8 @@ static void identify(KS_OLA_ChannelContext *c)
     int action=d->state==OLA_IDENTIFY_LIGHT ? OLA_LIGHT : OLA_OFFSET;
     int delta;
     if (action==OLA_LIGHT) {
-        delta=down>2*MARGIN && up>2*MARGIN && d->amplitude<TARGET_P-TARGET_B ? PROBE : -PROBE;
+        if (d->currentMv[1]>=LIGHT_MAX) { fail(c,OLA_LIMIT); return; }
+        delta=PROBE;
     } else delta=sign*(up>down ? PROBE : -PROBE);
     /* 微弱响应只允许有限次加大试探，方向始终由当前余量决定。 */
     delta*=1+c->stall;
@@ -285,7 +424,7 @@ static void reidentify(KS_OLA_ChannelContext *c)
 {
     KS_OLA_Debug *d=&c->d;
     d->modelMask=0;
-    if (++d->retries>=MAX_RETRY) { stop(c,OLA_BAD_MODEL); return; }
+    if (++d->retries>=MAX_RETRY) { fail(c,OLA_BAD_MODEL); return; }
     c->independent=1;
     c->mismatch=0;
     d->state=OLA_IDENTIFY_OFFSET;
@@ -300,7 +439,7 @@ static void buildModel(KS_OLA_ChannelContext *c)
     int sign=d->selection.reverse ? -1 : 1;
     int valid=offset ? (x*sign>0 && y*sign>0) : (x<0 && y>0);
     if (magnitude(db)+magnitude(dp)<MIN_RESPONSE) {
-        if (c->stall>=MAX_RETRY) stop(c,OLA_NO_RESPONSE);
+        if (c->stall>=MAX_RETRY) fail(c,OLA_NO_RESPONSE);
         else d->state=offset ? OLA_IDENTIFY_OFFSET : OLA_IDENTIFY_LIGHT;
         return;
     }
@@ -318,20 +457,6 @@ static void buildModel(KS_OLA_ChannelContext *c)
     if (offset) { d->a=x; d->c=y; }
     else { d->b=-x; d->d=y; }
     d->modelMask |= d->action;
-    /* 幅值已合适且一次平移可达标，就不再试调光源。 */
-    if (offset && !c->independent && d->modelMask==OLA_OFFSET) {
-        float u=((TARGET_B-d->base)/x+(TARGET_P-d->peak)/y)*0.5f;
-        if (absolute(u)<=MAX_STEP && absolute(TARGET_B-d->base-x*u)<=TOL &&
-            absolute(TARGET_P-d->peak-y*u)<=TOL) {
-            int change=(int)(u+(u>0 ? 0.5f : -0.5f));
-            if (change) {
-                d->planOffsetMv=u; d->planLightMv=0;
-                c->probing=0;
-                schedule(c,OLA_OFFSET,change);
-                return;
-            }
-        }
-    }
     if (c->independent && c->probing) {
         /* 独立重辨识：两次试调各自返回同一参考点。 */
         c->returning=1;
@@ -351,13 +476,27 @@ static int step(float v)
 static void calculate(KS_OLA_ChannelContext *c)
 {
     KS_OLA_Debug *d=&c->d;
+    /* 已超过门槛的完整波形在 CHECK 提前结束。3000 仅用于增强量的计算。 */
+    float dv=(AIM-d->fineAmplitude)/(d->b+d->d);
+    float b=d->base-d->b*dv;
+    float p=d->peak+d->d*dv;
+    d->planLightMv=dv;
+    d->planOffsetMv=0;
+    c->probing=c->independent=0;
+    if (b>=MARGIN && p<=FULL-MARGIN) {
+        int delta=step(dv);
+        schedule(c,OLA_LIGHT,delta ? delta : 1);
+        return;
+    }
+    if (!(d->modelMask & OLA_OFFSET)) { d->state=OLA_IDENTIFY_OFFSET; return; }
     float det=d->a*d->d+d->b*d->c;
     float norm=(absolute(d->a)+absolute(d->c))*(d->b+d->d);
     if (absolute(det)<=0.02f*norm) { reidentify(c); return; }
-    float eb=(float)(TARGET_B-d->base), ep=(float)(TARGET_P-d->peak);
+    /* 将目标端点移入安全区，两端都留出量化余量。 */
+    int targetB=limit((int)b,2*MARGIN,FULL-2*MARGIN-AIM);
+    float eb=(float)(targetB-d->base), ep=(float)(targetB+AIM-d->peak);
     d->planOffsetMv=(d->d*eb+d->b*ep)/det;
     d->planLightMv=(d->a*ep-d->c*eb)/det;
-    c->probing=c->independent=0;
     /* 比较两个中间落点。越界就同比缩小，执行一步后重新实测。 */
     int best=OLA_NONE, delta=0;
     float score=-1;
@@ -380,7 +519,7 @@ static void calculate(KS_OLA_ChannelContext *c)
         }
         if (best) { schedule(c,best,delta); return; }
     }
-    stop(c,OLA_LIMIT);
+    fail(c,OLA_LIMIT);
 }
 
 static void verify(KS_OLA_ChannelContext *c)
@@ -389,14 +528,20 @@ static void verify(KS_OLA_ChannelContext *c)
     d->state=OLA_CHECK;
     if (c->inRange) return;
     if (d->mode==OLA_COARSE) {
-        if (!c->clip && d->base==c->beforeB) {
-            if (++c->stall>=MAX_STALL) stop(c,OLA_NO_RESPONSE);
+        /* 可测区内偏移方向明显相反时停止，防止继续把基线推向边界。 */
+        int drift=d->base-c->beforeB;
+        if (d->action==OLA_OFFSET && magnitude(drift)>ROUND_NOISE && drift*d->deltaMv<0) {
+            fail(c,OLA_BAD_MODEL);
+            return;
+        }
+        if (!c->wholeRail && d->base==c->beforeB && d->peak==c->beforeP) {
+            if (++c->stall>=MAX_STALL) fail(c,OLA_NO_RESPONSE);
         } else c->stall=0;
         return;
     }
     int amount=magnitude(d->base-c->beforeB)+magnitude(d->peak-c->beforeP);
     if (amount<MIN_RESPONSE) {
-        if (++c->stall>=MAX_STALL) { stop(c,OLA_NO_RESPONSE); return; }
+        if (++c->stall>=MAX_STALL) { fail(c,OLA_NO_RESPONSE); return; }
     } else c->stall=0;
     if (c->clip || c->previousClip) return;
     if (c->returning) { c->returning=0; return; }
@@ -406,7 +551,7 @@ static void verify(KS_OLA_ChannelContext *c)
 static void advance(KS_OLA_ChannelContext *c, uint32_t now, KS_OLA_ControlOutput *out, int ch)
 {
     KS_OLA_Debug *d=&c->d;
-    if (now-c->started>=RUN_TIMEOUT) { stop(c,OLA_NOT_CONVERGED); return; }
+    if (!d->restoring && d->state!=OLA_WAIT_APPLY && now-c->started>=RUN_TIMEOUT) { fail(c,OLA_NOT_CONVERGED); return; }
     switch (d->state) {
     case OLA_INIT:
         c->waitingSince=c->lastFrame=now;
@@ -414,15 +559,15 @@ static void advance(KS_OLA_ChannelContext *c, uint32_t now, KS_OLA_ControlOutput
         break;
     case OLA_SAMPLE:
     case OLA_WAIT_STABLE:
-        if (now-c->lastFrame>=FRAME_TIMEOUT) stop(c,OLA_FRAME_TIMEOUT);
-        else if (now-c->waitingSince>=STABLE_TIMEOUT) stop(c,OLA_UNSTABLE);
+        if (now-c->lastFrame>=FRAME_TIMEOUT) fail(c,OLA_FRAME_TIMEOUT);
+        else if (now-c->waitingSince>=STABLE_TIMEOUT) fail(c,OLA_UNSTABLE);
         break;
     case OLA_CHECK:
         if (c->inRange) stop(c,OLA_OK);
         else if (d->mode==OLA_COARSE || c->clip) d->state=OLA_RECOVER;
-        else if (d->modelMask==3) d->state=OLA_CALCULATE;
-        else if (d->modelMask==OLA_LIGHT || (!d->modelMask &&
-                 magnitude((TARGET_P-TARGET_B)-d->amplitude)<=TOL)) d->state=OLA_IDENTIFY_OFFSET;
+        else if (d->modelMask & OLA_LIGHT) d->state=OLA_CALCULATE;
+        else if (!d->modelMask && (d->base<2*MARGIN || d->peak>FULL-2*MARGIN))
+            d->state=OLA_IDENTIFY_OFFSET;
         else d->state=OLA_IDENTIFY_LIGHT;
         break;
     case OLA_RECOVER: recover(c); break;
@@ -441,6 +586,7 @@ static void advance(KS_OLA_ChannelContext *c, uint32_t now, KS_OLA_ControlOutput
         if (now-d->t_request>=DAC_TIMEOUT) stop(c,OLA_DAC_TIMEOUT);
         break;
     case OLA_VERIFY: verify(c); break;
+    case OLA_RESTORE: restore(c); break;
     default: stop(c,OLA_BAD_INPUT); break;
     }
 }
@@ -455,6 +601,10 @@ void KS_OLA_DacNotify(const KS_OLA_DacEvent *e)
     if (!e->success || e->code!=c->code) stop(c,OLA_DAC_ERROR);
     else {
         d->currentMv[d->action-1]=d->appliedMv=c->target;
+        if (d->mode==OLA_COARSE && d->action==OLA_LIGHT) {
+            c->left=OFFSET_MIN;
+            c->right=OFFSET_MAX;
+        }
         ++d->steps;
         d->t_write=c->waitingSince=c->lastFrame=e->now;
         d->settleTicks=d->t_stable=0;
@@ -484,6 +634,7 @@ void KS_OLA_Process(const KS_OLA_ControlInput *in, KS_OLA_ControlOutput *out)
         KS_OLA_ChannelContext *c=&s_stChannel[ch];
         KS_OLA_Debug *d=&c->d;
         const KS_OLA_Selection *s=&in->selection[ch];
+        uint8_t small=(in->smallSignalMask>>ch)&1u;
         if (!enabled) {
             if (d->active) stop(c,OLA_STOPPED);
             if (d->mode) g_stOLA_Debug[ch]=*d;
@@ -493,6 +644,7 @@ void KS_OLA_Process(const KS_OLA_ControlInput *in, KS_OLA_ControlOutput *out)
         if (!start && !d->active) {
             if (!d->mode && in->online) {
                 d->selection=*s;
+                d->smallSignal=small;
                 d->state=OLA_IDLE;
                 if (!gateOK(s)) d->error=OLA_BAD_GATE;
                 d->currentMv[0]=mv(in->offset[ch]);
@@ -506,6 +658,7 @@ void KS_OLA_Process(const KS_OLA_ControlInput *in, KS_OLA_ControlOutput *out)
             memset(c,0,sizeof *c);
             d->selection=*s;
             d->mode=cmd;
+            d->smallSignal=small;
             d->active=1;
             d->state=OLA_INIT;
             c->started=in->now;
@@ -513,12 +666,19 @@ void KS_OLA_Process(const KS_OLA_ControlInput *in, KS_OLA_ControlOutput *out)
             d->initialMv[0]=d->currentMv[0]=u;
             d->initialMv[1]=d->currentMv[1]=v;
         }
-        if (cmd==OLA_CANCEL) stop(c,OLA_STOPPED);
+        if (start && cmd==OLA_FINE && !small) {
+            d->active=0;
+            d->state=OLA_SKIPPED;
+        }
+        else if (cmd==OLA_CANCEL) stop(c,OLA_STOPPED);
+        else if (d->mode==OLA_FINE && !small) stop(c,OLA_SELECTION_CHANGED);
         else if (!in->online) stop(c,OLA_LINK_LOST);
         else if (in->legacyBusy) stop(c,OLA_OLD_BUSY);
         else if (u<0 || v<LIGHT_MIN || v>LIGHT_MAX || s->rgb>2) stop(c,OLA_BAD_INPUT);
         else if (d->mode==OLA_FINE && !gateOK(s)) stop(c,OLA_BAD_GATE);
-        else if (memcmp(s,&d->selection,d->mode==OLA_FINE ? sizeof *s : offsetof(KS_OLA_Selection,gate))!=0)
+        else if (s->rgb!=d->selection.rgb || s->bipolar!=d->selection.bipolar ||
+                 s->device!=d->selection.device ||
+                 (d->mode==OLA_FINE && memcmp(s,&d->selection,sizeof *s)!=0))
             stop(c,OLA_SELECTION_CHANGED);
         else if ((u!=d->currentMv[0] && !(d->state==OLA_WAIT_APPLY && d->action==OLA_OFFSET && u==c->target)) ||
                  (v!=d->currentMv[1] && !(d->state==OLA_WAIT_APPLY && d->action==OLA_LIGHT && v==c->target)))

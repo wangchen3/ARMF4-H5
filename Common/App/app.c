@@ -132,6 +132,7 @@ static uint8_t App_OLA_Process(uint8_t online)
     KS_OLA_ControlOutput out;
     in.now = g_dwTimeCount_10ms;
     in.online = online;
+    in.smallSignalMask = KS_SMALL_SIGNAL_MASK(p->dwFlag_Ctl);
     in.legacyBusy = (p->uiSomeCtlBit_RW & ((1u<<4)|(1u<<9))) != 0;
     in.offset[0] = p->rOffset_T1;
     in.offset[1] = p->rOffset_T2;
@@ -155,7 +156,10 @@ static uint8_t App_OLA_Process(uint8_t online)
                 s->gate = p->byMarkArrangeModal==MARK_ARRANGE_VFOR ? 1-ch : ch;
             }
         }
-        if (p->byArcFineSampleType || s->total<=0 ||
+        /* 第二阶段只使用当前套色链算出的门内特征。V2 未接入，门内基线至少需 250 点。 */
+        if (USE_PROSAMPLE_V2 || p->byArcFineSampleType || s->total<=0 ||
+            ((p->dwFlag_Ctl & (1u<<1)) && s->width<250) ||
+            (unsigned)s->width > sizeof(((StSignalParsingGroupDetail *)0)->auiFSampData_Filtered[0])/sizeof(uint16_t) ||
             (unsigned)s->total>sizeof p->auiFSDataT1 / sizeof p->auiFSDataT1[0]) s->gateCount=0;
         s->reverse = ((p->dwFlag_Ctl >> ((s->gate ? 11 : 2)+ch)) & 1u) ^ !s->device;
     }
@@ -400,6 +404,10 @@ void App_Run(void)
 			  xCalcBaseLine = TRUE;
 			  g_wCount_CaseBase = 0;//重新计时
 		  }
+#if KS_USE_OFFSET_LIGHT_AUTO
+          /* 粗调期间每圈复用原有 T1/T2 基线计算，保留常规刷新计时。 */
+          if (KS_OLA_NeedsRoundBaseline()) xCalcBaseLine = TRUE;
+#endif
 //2026.1.16.134006
 			if(stStGlobalParam.xFlag_SlaveUseCmm_Pro)//PRO
 			{
@@ -413,18 +421,7 @@ void App_Run(void)
 				memcpy(pbyRoundData2,pbyRoundData5,MAX_ROUND_POINT);
 				memcpy(pbyRoundData4,pbyRoundData5,MAX_ROUND_POINT);
 			}
-#if KS_USE_OFFSET_LIGHT_AUTO
-      if (g_byOLA_Enable) {
-          static uint32_t sequence;
-          const uint8_t *rgb[] = {pbyRoundData1,pbyRoundData2,pbyRoundData3,
-                                  pbyRoundData4,pbyRoundData5,pbyRoundData6};
-          unsigned t1=GET_CUR_CHANNEL_RGB(stStGlobalParam.bySignalSelect,1);
-          unsigned t2=GET_CUR_CHANNEL_RGB(stStGlobalParam.bySignalSelect,2);
-          KS_OLA_RoundInput frame = {g_dwTimeCount_10ms, ++sequence,
-              {t1<3 ? rgb[2*t1] : NULL, t2<3 ? rgb[2*t2+1] : NULL}, MAX_ROUND_POINT};
-          KS_OLA_InputRound(&frame);
-      }
-#endif
+
 
 //
 //		  KsGetSampleInf(&stStGlobalParam,
@@ -473,6 +470,33 @@ void App_Run(void)
 					&byChannel_T1T2_Cur,//当前轮询T1 T2通道
 					&xDealRsDataDne);//粗采样处理完成了
 
+
+#if KS_USE_OFFSET_LIGHT_AUTO
+      /* KsGetSampleInf_V2 每拍处理一路，返回 1/2 时分别已完成当前 T1/T2。
+       * wBaseLineVer 在不重算的圈也递增，只有 xCalcBaseLine 有效才使用本圈基线。 */
+      if (xDealRsData) {
+          static uint8_t t1Rgb, t1Bipolar;
+          uint8_t bipolar=(stStGlobalParam.dwFlag_Ctl>>9)&1u;
+          if (byRoundId==1) {
+              t1Rgb=bySignalSelect_Cur;
+              t1Bipolar=bipolar;
+          } else if (byRoundId==2 && g_byOLA_Enable && t1Bipolar==bipolar &&
+                     t1Rgb==GET_CUR_CHANNEL_RGB(stStGlobalParam.bySignalSelect,1)) {
+              static uint32_t sequence;
+              const uint8_t *rgb[] = {pbyRoundData1,pbyRoundData2,pbyRoundData3,
+                                      pbyRoundData4,pbyRoundData5,pbyRoundData6};
+              unsigned t2=bySignalSelect_Cur;
+              KS_OLA_RoundInput frame = {
+                  .now=g_dwTimeCount_10ms, .sequence=++sequence,
+                  .samples={t1Rgb<3 ? rgb[2*t1Rgb] : NULL, t2<3 ? rgb[2*t2+1] : NULL},
+                  .length=MAX_ROUND_POINT, .baselineFresh=xCalcBaseLine,
+                  .baseline={(uint8_t)stStGlobalParam.fBaseLine_T1_OffsetCtl,
+                             (uint8_t)stStGlobalParam.fBaseLine_T2_OffsetCtl}
+              };
+              KS_OLA_InputRound(&frame);
+          }
+      }
+#endif
 
 	  //在处理粗采样的时候按照当前轮询的id处理
 	  xUpdateRsData_Hmi = FALSE;
@@ -530,17 +554,6 @@ void App_Run(void)
 			{
 				GT_RN_SampleGetFineData( pbyFineData2, pbyFineData1, &iFineSampleFlag );
 			}
-#if KS_USE_OFFSET_LIGHT_AUTO
-            /* 原始精采样在 ProSample 内原地转换，必须在此之前只读提取。 */
-            if (g_byOLA_Enable && iFineSampleFlag==1) {
-                static uint32_t sequence;
-                int n=stStGlobalParam.iGateWidthFinePt_Act;
-                KS_OLA_FineInput frame={g_dwTimeCount_10ms, ++sequence,
-                    {stStGlobalParam.auiFSDataT1,stStGlobalParam.auiFSDataT2},
-                    (n>0 && (unsigned)n<=sizeof stStGlobalParam.auiFSDataT1/sizeof(uint16_t)) ? n : 0};
-                KS_OLA_InputFine(&frame);
-            }
-#endif
 
 
 		}

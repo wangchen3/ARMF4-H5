@@ -7,6 +7,7 @@
 static KS_OLA_ControlInput control;
 static KS_OLA_ControlOutput out;
 static uint16_t fine[2][256];
+static KS_OLA_FineInput registration;
 static uint8_t coarse[2][4000];
 static unsigned seq;
 static int actions[2];
@@ -15,9 +16,13 @@ static int actions[2];
 static void setup(void)
 {
     KS_OLA_Init();
+    memset(&registration,0,sizeof registration);
+    registration.samples[0]=fine[0];
+    registration.samples[1]=fine[1];
     memset(&control,0,sizeof control);
     memset(actions,0,sizeof actions);
     control.online=1;
+    control.smallSignalMask=3;
     for (int i=0;i<2;i++) {
         control.offset[i]=2.5f;
         control.light[i]=1.5f;
@@ -37,11 +42,20 @@ static void process(int notify)
     for (int i=0;i<2;i++) {
         if (!out.action[i]) continue;
         ++actions[i];
+        if (D(i).mode==OLA_COARSE) {
+            int delta=D(i).deltaMv;
+            assert(delta>=-300 && delta<=300);
+            if (delta>100 || delta<-100) {
+                assert(!D(i).restoring && out.action[i]==OLA_OFFSET);
+                if (delta>0) assert(D(i).roundLow==800 && D(i).base<2);
+                else assert(D(i).roundHigh==800 && D(i).base>253);
+            }
+        }
         assert(out.owned && control.online && !control.legacyBusy);
         assert(out.volts[i]>=0 && out.volts[i]<=5);
         if (out.action[i]==OLA_OFFSET) control.offset[i]=out.volts[i];
         else {
-            assert(D(i).mode==OLA_FINE && out.action[i]==OLA_LIGHT);
+            assert(out.action[i]==OLA_LIGHT);
             control.light[i]=out.volts[i];
         }
         KS_OLA_DacEvent event={control.now,i,out.action[i],notify==1,
@@ -65,13 +79,19 @@ static void mark(int ch,int b,int p)
         if (j>64) x=clip(96-j,32);
         int value=clip(b+(p-b)*x/32,65532)&0xfffc;
         if (s.reverse) value=65532-value;
-        fine[ch][128*s.gate+j]=(uint16_t)(value^(s.bipolar?32768:0));
+        fine[ch][128*s.gate+j]=(uint16_t)value;
     }
+    /* 模拟套色输出，采样点已转为无符号值。测试可单独覆盖滤波后的幅值。 */
+    registration.gate[ch]=s.gate;
+    registration.baseline[ch]=fine[ch][128*s.gate];
+    registration.amplitude[ch]=(fine[ch][128*s.gate+64]-registration.baseline[ch])*(s.reverse?-1:1);
 }
 static void frame(int n)
 {
-    KS_OLA_FineInput input={control.now,seq,{fine[0],fine[1]},(uint16_t)n};
-    KS_OLA_InputFine(&input);
+    registration.now=control.now;
+    registration.sequence=seq;
+    registration.length=(uint16_t)n;
+    KS_OLA_InputFine(&registration);
 }
 static void simulate(int b0,int p0,int b1,int p1,int flat)
 {
@@ -93,40 +113,301 @@ static void simulate(int b0,int p0,int b1,int p1,int flat)
         printf("ch%d state=%d error=%d B=%d P=%d writes=%d\n",i,D(i).state,D(i).error,D(i).base,D(i).peak,actions[i]);
         if (!i && flat) {assert(D(i).error==OLA_NO_MARK && !actions[i]);continue;}
         assert(D(i).state==OLA_DONE && D(i).stableCount==3);
-        assert(D(i).base>=4554 && D(i).base<=8554);
-        assert(D(i).peak>=56982 && D(i).peak<=60982);
+        assert(!D(i).clipLow && !D(i).clipHigh && D(i).amplitude>2500);
         if (actions[i]) assert(D(i).settleTicks>=10);
     }
 }
+/* 基线占多数，另外保留一个正峰和一个反峰。T2 为双极性输入。 */
+static void roundMarks(int b0,int p0,int q0,int b1,int p1,int q1,int length)
+{
+    control.now+=5;
+    ++seq;
+    int stride=length/800;
+    for (int ch=0;ch<2;ch++) {
+        memset(coarse[ch],255,sizeof coarse[ch]); /* 非抽样点不参与 */
+        for (int k=0;k<800;k++) {
+            int value=ch ? (k<8?p1:k<16?q1:b1) : (k<8?p0:k<16?q0:b0);
+            coarse[ch][k*stride]=(uint8_t)(value^(ch?128:0));
+        }
+    }
+    KS_OLA_RoundInput in={control.now,seq,{coarse[0],coarse[1]},(uint16_t)length,
+                          1,{(uint8_t)b0,(uint8_t)b1}};
+    KS_OLA_InputRound(&in);
+    for (int j=0;j<7;j++) process(1);
+}
+static void roundPair(int b0,int p0,int b1,int p1,int length)
+{
+    roundMarks(b0,p0,b0,b1,p1,b1,length);
+}
+
+/* 刻意使800点中位数与已计算的整圈基线不同，验证实际基线来源和刷新门控。 */
+static void suppliedBaselineTest(void)
+{
+    setup();start(OLA_COARSE);
+    memset(coarse[0],100,800);
+    memset(coarse[1],155^128,800);
+    coarse[0][0]=64; coarse[0][799]=192;
+    coarse[1][0]=191^128; coarse[1][799]=63^128;
+    KS_OLA_RoundInput in={5,1,{coarse[0],coarse[1]},800,0,{100,155}};
+    for(int k=1;k<=5;k++) {
+        control.now=in.now=5*k;
+        in.sequence=k;
+        in.baselineFresh=(k==2 || k==5);
+        in.baseline[0]=in.baselineFresh ? 64 : 100;
+        in.baseline[1]=in.baselineFresh ? 191 : 155;
+        KS_OLA_InputRound(&in);
+        for(int j=0;j<7;j++) process(1);
+        if (k<5) assert(D(0).stableCount==(k>=2) && D(1).stableCount==(k>=2));
+    }
+    assert(!out.owned && !actions[0] && !actions[1]);
+    assert(D(0).roundBase==64 && D(1).roundBase==191);
+    assert(D(0).amplitude==128 && D(1).amplitude==128);
+    assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
+}
+
+static void coarseSpeedTest(void)
+{
+    setup();
+    assert(!KS_OLA_NeedsRoundBaseline());
+    start(OLA_COARSE);
+    assert(KS_OLA_NeedsRoundBaseline());
+    roundPair(0,0,255,255,4000);
+    assert(actions[0]==1 && actions[1]==1);
+    assert(D(0).deltaMv==300 && D(1).deltaMv==-300);
+    roundPair(0,0,255,255,4000); /* 写入后的混合圈无效 */
+    assert(actions[0]==1 && actions[1]==1);
+    roundPair(20,160,192,52,4000); /* 偏差大一圈，小偏差两圈 */
+    assert(actions[0]==2 && D(0).deltaMv==100);
+    assert(actions[1]==1 && D(1).stableCount==1);
+    roundPair(65,205,192,52,4000);
+    assert(actions[1]==2 && D(1).deltaMv==-10);
+    roundPair(65,205,190,50,4000);
+    assert(D(0).stableCount==1 && !D(1).stableCount);
+    roundPair(65,205,190,50,4000);
+    assert(D(0).state==OLA_DONE && D(1).stableCount==1 && KS_OLA_NeedsRoundBaseline());
+    roundPair(65,205,190,50,4000);
+    assert(D(1).state==OLA_DONE && !KS_OLA_NeedsRoundBaseline());
+
+    setup();start(OLA_COARSE);
+    roundPair(0,12,255,245,800); /* 仅局部露出也禁止大步搜索 */
+    assert(D(0).deltaMv==100 && D(1).deltaMv==-100);
+    g_byOLA_Enable=0;
+    assert(!KS_OLA_NeedsRoundBaseline());
+    process(1);
+    assert(!out.owned);
+
+    setup();control.offset[0]=4.8f;control.offset[1]=0.201f;
+    start(OLA_COARSE);
+    roundPair(0,0,255,255,800); /* 剩余区间不足时二分，不越界 */
+    assert(D(0).deltaMv==100 && D(1).deltaMv==-101);
+    setup();start(OLA_FINE);
+    assert(!KS_OLA_NeedsRoundBaseline());
+}
+
 static void coarseTest(void)
 {
     setup();
     control.selection[0].gateCount=0;
+    control.smallSignalMask=0;
     start(OLA_COARSE);
-    for (int k=0;k<300 && out.owned;k++) {
-        control.now+=5;
-        for (int i=0;i<2;i++) {
-            int v=(int)(control.offset[i]*1000+0.5f);
-            int b=clip((v-(i?800:3100))/4,255);
-            memset(coarse[i],b^(i?128:0),4000);
-        }
-        KS_OLA_RoundInput in={control.now,++seq,{coarse[0],coarse[1]},4000};
-        KS_OLA_InputRound(&in);
-        for (int j=0;j<6;j++) process(1);
+    /* 正反极性阈值均为128，允许另一侧越过原25%线。 */
+    roundPair(64,192,191,63,4000);
+    assert(out.owned && D(0).stableCount==1);
+    roundPair(64,192,191,63,4000);
+    assert(!out.owned && !actions[0] && !actions[1]);
+    assert(D(0).amplitude==128 && D(1).amplitude==128);
+    assert(D(1).base==191 && D(1).peak==63 && D(1).roundBase==191);
+    assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
+
+    /* 无需对中，不因幅值超过128而减光。 */
+    setup();start(OLA_COARSE);
+    roundPair(80,243,175,2,800);
+    roundPair(80,248,175,2,800);
+    assert(D(0).stableCount==1 && D(1).state==OLA_DONE);
+    roundPair(80,251,175,2,800);
+    assert(!out.owned && !actions[0] && !actions[1]);
+
+    /* 混合极性，按基线到主峰的距离判断，不能把两侧的波动相加。 */
+    setup();start(OLA_COARSE);
+    for(int n=0;n<2;n++) roundMarks(100,190,50,165,220,30,4000);
+    assert(D(0).amplitude==90 && D(0).roundHeight==140 && D(0).action==OLA_LIGHT);
+    assert(D(0).deltaMv>0 && D(1).state==OLA_DONE && D(1).amplitude==135);
+    setup();start(OLA_COARSE);
+    for(int n=0;n<2;n++) roundPair(63,203,192,52,800);
+    assert(D(0).action==OLA_OFFSET && D(0).deltaMv==10);
+    assert(D(1).action==OLA_OFFSET && D(1).deltaMv==-10);
+    for(int n=0;n<3;n++) roundPair(65,205,190,50,800);
+    assert(!out.owned && actions[0]==1 && actions[1]==1);
+
+    setup();start(OLA_COARSE);
+    for(int n=0;n<2;n++) roundPair(80,207,175,48,800);
+    assert(D(0).action==OLA_LIGHT && D(1).action==OLA_LIGHT);
+    assert(D(0).deltaMv==30 && D(1).deltaMv==30);
+    for(int n=0;n<3;n++) roundPair(79,209,176,46,800);
+    assert(!out.owned && actions[0]==1 && actions[1]==1);
+
+    setup();start(OLA_COARSE);
+    for(int n=0;n<2;n++) roundPair(80,254,175,1,800);
+    assert(D(0).action==OLA_OFFSET && D(0).deltaMv<0);
+    assert(D(1).action==OLA_OFFSET && D(1).deltaMv>0);
+    setup();start(OLA_COARSE);
+    for(int n=0;n<2;n++) roundMarks(80,255,0,40,245,40,800);
+    assert(D(0).action==OLA_LIGHT && D(0).deltaMv<0);
+    assert(D(1).action==OLA_LIGHT && D(1).deltaMv<0);
+
+    /* 贴底、贴顶恢复后同时到达目标，不做全范围大跳。 */
+    setup();start(OLA_COARSE);
+    for (int k=0;k<140 && out.owned;k++) {
+        int b=(int)(control.offset[0]*1000+0.5f)/4-775;
+        int r=(int)(control.offset[1]*1000+0.5f)/4-200;
+        roundPair(clip(b,255),clip(b+135,255),clip(r,255),clip(r-135,255),4000);
     }
     assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
-    assert(D(0).base>=30 && D(0).base<=80 && D(1).base>=118 && D(1).base<=138);
     assert(control.light[0]==1.5f && control.light[1]==1.5f);
+
+    /* 光源变动时包含基线漂移。过强减光，过弱增光。 */
+    setup();start(OLA_COARSE);
+    for(int k=0;k<150 && out.owned;k++) {
+        int h0=(int)(control.light[0]*144), h1=(int)(control.light[1]*70);
+        int b0=150-h0/2+(int)((control.offset[0]-2.5f)*200);
+        int b1=108+h1/2+(int)((control.offset[1]-2.5f)*200);
+        roundPair(clip(b0,255),clip(b0+h0,255),clip(b1,255),clip(b1-h1,255),800);
+    }
+    assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
+    assert(control.light[0]<1.5f && control.light[1]>1.5f);
+
+    /* 无响应时有界回退。偏移方向异常时停止追调。 */
+    setup();start(OLA_COARSE);
+    for(int k=0;k<2;k++) roundPair(63,203,180,40,800);
+    for(int k=0;k<60 && out.owned;k++) roundPair(55,195,180,40,800);
+    assert(D(0).error==OLA_BAD_MODEL && D(0).restored && !actions[1]);
+    setup();start(OLA_COARSE);
+    for(int k=0;k<65 && out.owned;k++) {
+        roundPair(90,150,180,40,800);
+        assert(D(0).deltaMv>=-100 && D(0).deltaMv<=100);
+    }
+    assert(D(0).error==OLA_NO_RESPONSE && D(0).restored);
+    assert(control.light[0]==1.5f && !actions[1]);
+}
+
+/* 一对正反极性通道，共560个工作点。offset增益为每100 mV移动10～40码。
+ * 光源按比例拉伸，基线与峰值反向移动。仿真中的中心点可用于判断物理可达性。 */
+static void coarseSweep(void)
+{
+    int done=0,limited=0;
+    for(int base=-50;base<=330;base+=20)
+    for(int amp=60;amp<=240;amp+=30)
+    for(int gain=10;gain<=40;gain+=10) {
+        setup();start(OLA_COARSE);
+        for(int k=0;k<260 && out.owned;k++) {
+            int b[2],p[2];
+            for(int i=0;i<2;i++) {
+                int u=(int)(control.offset[i]*1000+0.5f)-2500;
+                int v=(int)(control.light[i]*1000+0.5f);
+                int x=base+(i?-u:u)*gain/100-(v-1500)*amp/3000;
+                int y=x+amp*v/1500;
+                b[i]=clip(i?255-x:x,255);
+                p[i]=clip(i?255-y:y,255);
+            }
+            roundPair(b[0],p[0],b[1],p[1],800);
+        }
+        for(int i=0;i<2;i++) {
+            /* 端点最大253且幅值至少128，正向中心最高为189。 */
+            if (base+amp/2-25*gain>189) {
+                assert(D(i).state==OLA_ERROR && D(i).error==OLA_LIMIT && D(i).restored);
+                ++limited;
+            } else {
+                assert(D(i).state==OLA_DONE && D(i).amplitude>=128);
+                assert(D(i).roundMin>=2 && D(i).roundMax<=253);
+                assert(i ? D(i).base<=191 : D(i).base>=64);
+                ++done;
+            }
+        }
+    }
+    printf("coarse: %d done, %d unreachable and restored\n",done,limited);
+}
+
+static void registrationTest(void)
+{
+    /* 原始幅值 2600，三点均值后只有 1933/1934，必须继续增光。 */
+    setup();start(OLA_FINE);
+    for(int i=0;i<2;i++) {
+        mark(i,20000,22600);
+        registration.amplitude[i]=1933.0f+i;
+        registration.baseline[i]+=i ? -100.0f : 100.0f;
+    }
+    for(int k=0;k<3;k++){ ++seq; control.now+=5; frame(256); for(int j=0;j<7;j++) process(1); }
+    for(int i=0;i<2;i++) {
+        assert(D(i).fineBase==registration.baseline[i] && D(i).base==20100);
+        assert(D(i).fineAmplitude==1933+i && D(i).amplitude==1933+i);
+        assert(D(i).action==OLA_LIGHT && D(i).deltaMv>0 && actions[i]==1);
+    }
+    /* 2500 整仍需增强，略高于 2500 时按浮点值验收。 */
+    setup();start(OLA_FINE);
+    mark(0,10000,12600);mark(1,10000,12600);
+    registration.amplitude[0]=2500.0f;
+    registration.amplitude[1]=2500.25f;
+    for(int k=0;k<3;k++){ ++seq; control.now+=5; frame(256); for(int j=0;j<7;j++) process(1); }
+    assert(actions[0]==1 && D(1).state==OLA_DONE && !actions[1]);
+    setup();start(OLA_FINE);
+    mark(0,20000,22600);mark(1,10000,12600);
+    registration.gate[0]=0;
+    registration.amplitude[1]=-10;
+    frame(256);process(1);
+    assert(D(0).error==OLA_BAD_GATE && D(1).error==OLA_NO_MARK && !out.owned);
+    /* 滤波后即使达标也不能忽略连续原始饱和点。 */
+    setup();start(OLA_FINE);
+    mark(0,20000,22600);mark(1,10000,12600);
+    fine[0][128+63]=fine[0][128+64]=65532;
+    fine[1][63]=fine[1][64]=0;
+    for(int k=0;k<3;k++){ ++seq;control.now+=5;frame(256);for(int j=0;j<7;j++)process(1); }
+    assert(D(0).clipHigh && D(1).clipHigh && actions[0]==1 && actions[1]==1);
+}
+
+static void weakTest(void)
+{
+    setup(); control.smallSignalMask=0;start(OLA_FINE);
+    assert(D(0).state==OLA_SKIPPED && D(1).state==OLA_SKIPPED && !out.owned);
+    for (int i=0;i<2;i++) {
+        setup();control.smallSignalMask=1u<<i;control.selection[1-i].gateCount=0;
+        start(OLA_FINE);mark(i,10000,12500);
+        for(int k=0;k<3;k++){++seq;control.now+=5;frame(256);for(int j=0;j<6;j++)process(1);}
+        assert(actions[i]==1 && !actions[1-i] && D(1-i).state==OLA_SKIPPED);
+        control.smallSignalMask=0;process(1);
+        assert(D(i).error==OLA_SELECTION_CHANGED && !out.owned);
+    }
+    simulate(12000,14504,30000,32504,0);
+    assert(!actions[0] && !actions[1]);
+    /* 小幅值、基线靠下，需要先标定偏移，再进行耦合补偿。 */
+    setup();control.smallSignalMask=1;start(OLA_FINE);
+    for(int k=0;k<90 && out.owned;k++) {
+        int du=(int)(control.offset[0]*1000+0.5f)-2500;
+        int dv=(int)(control.light[0]*1000+0.5f)-1500;
+        mark(0,1200+40*du-20*dv,2200+40*du+10*dv);
+        ++seq;control.now+=5;frame(256);for(int j=0;j<8;j++)process(1);
+    }
+    assert(D(0).state==OLA_DONE && D(0).amplitude>2500 && D(0).modelMask==3);
+    assert(control.offset[0]>2.5f && control.light[0]>1.5f);
+    assert(!actions[1]);
+    /* 标志移除和人工改参必须优先于失败回退。 */
+    setup();control.smallSignalMask=1;start(OLA_FINE);
+    mark(0,20000,21800);
+    for (int j=0;j<3;j++) {
+        ++seq; control.now+=5; frame(256); for (int k=0;k<7;k++) process(1);
+    }
+    assert(actions[0]==1 && !actions[1]);
+    control.light[0]=1.777f;process(1);
+    assert(D(0).error==OLA_MANUAL && !out.owned && actions[0]==1);
 }
 static void firstAction(int notify)
 {
     setup(); start(OLA_FINE);
-    mark(0,8000,38000);mark(1,8000,38000);
+    mark(0,8000,9800);mark(1,8000,9800);
     for (int j=0;j<3;j++) { control.now+=5; ++seq;frame(256);process(notify); }
     for (int j=0;j<5;j++) process(notify);
     assert(actions[0]==1 && actions[1]==1);
 }
-/* Deterministic linear plants, including the half-mV rounding regression. */
+/* Deterministic weak marks with different light and offset gains. */
 static int random15(void)
 {
     static uint32_t seed=1;
@@ -137,12 +418,12 @@ static int random15(void)
 static void sweep(void)
 {
     for (int i=0;i<2000;i++) {
-        int b=1000+random15()%20000;
-        int p=b+8000+random15()%32000;
+        int b=8500+random15()%42000;
+        int p=b+680+random15()%1820;
         int a=20+random15()%190;
         int c=a+(random15()%21-10);
-        int b1=30+random15()%230;
-        int d1=35+random15()%300;
+        int b1=6+random15()%80;
+        int d1=6+random15()%80;
         setup();
         start(OLA_FINE);
         for (int t=0;t<320 && out.owned;t++) {
@@ -157,6 +438,8 @@ static void sweep(void)
             for (int j=0;j<8;j++) process(1);
         }
         assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
+        assert(actions[0]>0 && actions[1]>0);
+        assert(D(0).amplitude>2500 && D(1).amplitude>2500);
     }
     puts("2000 dual-channel linear simulations passed");
 }
@@ -169,7 +452,14 @@ int main(void)
     simulate(12000,69000,-2000,53000,0);
     simulate(-3000,70000,9000,72000,0);
     simulate(0,0,10000,40000,1);
+    simulate(20000,21800,23000,24600,0);
+    assert(actions[0]==1 && actions[1]==1);
+    suppliedBaselineTest();
+    coarseSpeedTest();
     coarseTest();
+    coarseSweep();
+    registrationTest();
+    weakTest();
     /* 仅观察时不下发。单门同时覆盖反极性与双极性，一枚孤立噪声不应改峰值。 */
     setup();
     for (int i=0;i<2;i++) {
@@ -185,25 +475,26 @@ int main(void)
     start(OLA_FINE);
     for (int k=0;k<5;k++) { ++seq;control.now+=5;frame(128);process(1); }
     assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
-    /* 幅值合适时只平移。 */
+    /* 已经完整且幅值达标，无需移动。 */
     simulate(10554,62982,6554,58982,0);
     assert(control.light[0]==1.5f);
     /* 贴边平线、异常门、无响应及初始限位。 */
     setup();start(OLA_FINE);
     memset(coarse[0],0,4000);
-    KS_OLA_RoundInput r={0,1,{coarse[0],coarse[1]},4000};
+    KS_OLA_RoundInput r={0,1,{coarse[0],coarse[1]},4000,0,{0,0}};
     KS_OLA_InputRound(&r);
     mark(0,0,0);mark(1,10000,40000);
     for (int i=0;i<12;i++) fine[1][i]=0;
     frame(256);process(1);
     assert(D(0).error==OLA_NEED_COARSE && D(1).error==OLA_BAD_GATE);
     setup();start(OLA_FINE);
-    mark(0,8000,38000);mark(1,8000,38000);
+    mark(0,8000,9800);mark(1,8000,9800);
     for (int k=0;k<40 && out.owned;k++) {
         ++seq;control.now+=5;frame(256);
         for (int j=0;j<8;j++) process(1);
     }
     assert(D(0).error==OLA_NO_RESPONSE && D(1).error==OLA_NO_RESPONSE);
+    assert(D(0).restored && D(1).restored && control.light[0]==1.5f);
     setup();control.light[0]=0;start(OLA_FINE);
     mark(0,-3000,70000);mark(1,6554,58982);
     for (int k=0;k<6;k++) { ++seq;control.now+=5;frame(256);process(1); }
