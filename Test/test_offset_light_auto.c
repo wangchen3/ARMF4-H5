@@ -46,9 +46,14 @@ static void process(int notify)
             int delta=D(i).deltaMv;
             assert(delta>=-300 && delta<=300);
             if (delta>100 || delta<-100) {
-                assert(!D(i).restoring && out.action[i]==OLA_OFFSET);
-                if (delta>0) assert(D(i).roundLow==800 && D(i).base<2);
-                else assert(D(i).roundHigh==800 && D(i).base>253);
+                assert(!D(i).restoring);
+                if (out.action[i]==OLA_LIGHT) {
+                    assert(delta<0 && D(i).clipLow && D(i).clipHigh);
+                } else {
+                    assert(out.action[i]==OLA_OFFSET);
+                    if (delta>0) assert(D(i).roundLow==800 && D(i).base<2);
+                    else assert(D(i).roundHigh==800 && D(i).base>253);
+                }
             }
         }
         assert(out.owned && control.online && !control.legacyBusy);
@@ -202,6 +207,58 @@ static void coarseSpeedTest(void)
     assert(D(0).deltaMv==100 && D(1).deltaMv==-101);
     setup();start(OLA_FINE);
     assert(!KS_OLA_NeedsRoundBaseline());
+}
+
+static void saturatedLightTest(void)
+{
+    /* 两路镜像，初始 5 V。高增益时减光超过五次仍为 0/255，随后端点恢复。 */
+    setup();
+    control.light[0]=control.light[1]=5.0f;
+    start(OLA_COARSE);
+    for (int k=0;k<160 && out.owned;k++) {
+        int b[2],p[2];
+        for (int i=0;i<2;i++) {
+            int u=D(i).currentMv[0]-2500, v=D(i).currentMv[1];
+            int centre=150+(i ? -u : u)/5;
+            int lo=centre-v/10, hi=centre+v/10;
+            b[i]=clip(i ? 255-lo : lo,255);
+            p[i]=clip(i ? 255-hi : hi,255);
+        }
+        roundPair(b[0],p[0],b[1],p[1],4000);
+        for (int i=0;i<2;i++) {
+            if (k==0) assert(D(i).deltaMv==-300 && D(i).action==OLA_LIGHT);
+            if (k==10) assert(actions[i]==6 && D(i).clipLow && D(i).clipHigh);
+            assert(D(i).error==OLA_OK);
+        }
+    }
+    for (int i=0;i<2;i++) {
+        assert(D(i).state==OLA_DONE && D(i).steps<=40 && D(i).stableCount==2);
+        assert(!D(i).clipLow && !D(i).clipHigh && D(i).amplitude>=128);
+    }
+
+    /* T1 脱离一端后波形不再变化，必须恢复五次无响应保护。T2 独立完成。 */
+    setup();control.light[0]=5.0f;start(OLA_COARSE);
+    for (int k=0;k<11;k++) roundPair(0,255,175,35,800);
+    assert(actions[0]==6 && D(1).state==OLA_DONE && !actions[1]);
+    for (int k=0;k<120 && out.owned;k++) {
+        roundPair(20,255,175,35,800);
+        if (k==1) assert(D(0).deltaMv==-100 && D(0).action==OLA_LIGHT);
+        if (D(0).restoring) assert(D(0).error==OLA_NO_RESPONSE && actions[0]>=11);
+    }
+    assert(D(0).error==OLA_NO_RESPONSE && D(0).restored && !out.owned);
+    assert(D(0).currentMv[1]==D(0).bestMv[1]);
+
+    /* 永久双端饱和仍须有界退出，零电压不能再减。 */
+    setup();control.light[0]=5.0f;control.light[1]=0;start(OLA_COARSE);
+    for (int k=0;k<300 && out.owned;k++) roundPair(0,255,255,0,800);
+    assert(!out.owned && D(0).error==OLA_NOT_CONVERGED && D(0).restored);
+    assert(D(0).currentMv[1]==5000 && D(1).error==OLA_LIMIT && !actions[1]);
+
+    setup();control.light[0]=4.0f;start(OLA_COARSE);
+    roundPair(0,255,180,40,800);
+    control.now+=18000;
+    process(1);
+    assert(D(0).error==OLA_NOT_CONVERGED && D(0).restoring);
 }
 
 static void coarseTest(void)
@@ -456,6 +513,7 @@ int main(void)
     assert(actions[0]==1 && actions[1]==1);
     suppliedBaselineTest();
     coarseSpeedTest();
+    saturatedLightTest();
     coarseTest();
     coarseSweep();
     registrationTest();

@@ -12,7 +12,7 @@ enum {
     OFFSET_MIN = 1, OFFSET_MAX = 5000, LIGHT_MIN = 0, LIGHT_MAX = 5000,
     ROUND_POINTS = 800, ROUND_FULL = 255, ROUND_MARGIN = 64, ROUND_AMP = 128,
     ROUND_EDGE = 2, DROWN_SPAN = 30, ROUND_MAX_MV = 100,
-    ROUND_SEARCH_MV = 300, ROUND_FAR = 16,
+    ROUND_SEARCH_MV = 300, ROUND_DIM_MAX_MV = 300, ROUND_FAR = 16,
     FULL = 65532, RAIL = 64, MARGIN = 1024, MIN_MARK = 512,
     WEAK_LIMIT = 2500, AIM = 3000,
     PROBE = 10, MAX_STEP = 100, MIN_RESPONSE = 48,
@@ -299,6 +299,12 @@ void KS_OLA_InputFine(const KS_OLA_FineInput *in)
     }
 }
 
+/* 仅粗调双端同时饱和时的主动减光可使用大步长，回退始终小步执行。 */
+static int saturatedDimming(const KS_OLA_ChannelContext *c, int action, int delta)
+{
+    return c->clip==(CLIP_B|CLIP_P) && action==OLA_LIGHT && delta<0 && !c->d.restoring;
+}
+
 /* 每次只允许一个执行量变化。保留动作前工作点以测量实际响应。 */
 static void schedule(KS_OLA_ChannelContext *c, int action, int delta)
 {
@@ -308,7 +314,9 @@ static void schedule(KS_OLA_ChannelContext *c, int action, int delta)
                                 : limit(v+delta,LIGHT_MIN,LIGHT_MAX);
     if (d->restoring) next=d->bestMv[action-1];
     if (d->mode==OLA_COARSE) {
-        int cap=action==OLA_OFFSET && !d->restoring && pinned(d) ? ROUND_SEARCH_MV : ROUND_MAX_MV;
+        int cap=ROUND_MAX_MV;
+        if (action==OLA_OFFSET && !d->restoring && pinned(d)) cap=ROUND_SEARCH_MV;
+        else if (saturatedDimming(c,action,next-v)) cap=ROUND_DIM_MAX_MV;
         next=v+limit(next-v,-cap,cap);
     }
     if (next==v) { fail(c,OLA_LIMIT); return; }
@@ -534,7 +542,10 @@ static void verify(KS_OLA_ChannelContext *c)
             fail(c,OLA_BAD_MODEL);
             return;
         }
-        if (!c->wholeRail && d->base==c->beforeB && d->peak==c->beforeP) {
+        /* 双端饱和时减光后仍可能量到 0/255，无法用端点判断无响应。
+         * 只要有一端脱离饱和就恢复原判据。次数、时限和电压保护始终有效。 */
+        if (!c->wholeRail && !saturatedDimming(c,d->action,d->deltaMv) &&
+            d->base==c->beforeB && d->peak==c->beforeP) {
             if (++c->stall>=MAX_STALL) fail(c,OLA_NO_RESPONSE);
         } else c->stall=0;
         return;
