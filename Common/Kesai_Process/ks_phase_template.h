@@ -8,6 +8,11 @@
 #define KS_PHASE_TEMPLATE_CAPACITY 2049
 #define KS_PHASE_GATE_CAPACITY 3000
 
+/* 0 恢复 V3 未融合的副字段。参考值和半径暂用固定值，单位 0.01 mm。 */
+#ifndef KS_PHASE_FUSION_ENABLE
+#define KS_PHASE_FUSION_ENABLE 1
+#endif
+
 typedef enum
 {
     KS_PHASE_TEMPLATE_UNSUPPORTED = 0,
@@ -52,6 +57,9 @@ typedef struct
     uint32_t MatchCycles;         /* DWT 旁路耗时；计数器未启用时为 0 */
     int16_t OldError;            /* 与旧路径比较，平均和飞点处理前，单位 0.01 mm */
     int16_t NewError;
+#if KS_PHASE_FUSION_ENABLE
+    float ErrorSilk;              /* 同一圈的 V3 未取整值，仅 Valid 时有效 */
+#endif
     uint8_t Valid;
     uint8_t FollowOther;
     KsPhaseMatch First;          /* 实际参与纵向相减的两路，按相减顺序记录 */
@@ -59,5 +67,50 @@ typedef struct
 } KsPhaseShadow;
 
 extern KsPhaseShadow g_stKsPhaseShadow;
+
+#ifndef KS_FUSION_REF_SILK
+#define KS_FUSION_REF_SILK 3.0f
+#endif
+#ifndef KS_FUSION_RADIUS_SILK
+#define KS_FUSION_RADIUS_SILK 9.0f
+#endif
+#define KS_FUSION_HISTORY_SIZE 40
+#define KS_FUSION_CENTER_SIZE  15
+
+#if KS_PHASE_FUSION_ENABLE
+#if KS_FUSION_HISTORY_SIZE > 255 || KS_FUSION_HISTORY_SIZE % 2 != 0 || \
+    KS_FUSION_CENTER_SIZE >= KS_FUSION_HISTORY_SIZE || KS_FUSION_CENTER_SIZE % 2 != 1
+#error "Fusion needs an even history size <= 255 and a shorter odd center window"
+#endif
+
+typedef struct
+{
+    float RefSilk;
+    float RadiusSilk;
+} KsFusionParam;
+
+/* 每个字段都来自本圈参数，按字节比较，不包含逐圈变化的波门位置。 */
+typedef struct
+{
+    uint8_t Color, Follow, Signal, Polarity;
+    uint8_t MarkType, Arrange, Width, Height;
+    uint8_t DoubleGate, FollowOther, Bipolar, Device;
+} KsFusionKey;
+
+typedef struct
+{
+    float RefSilk, RadiusSilk;
+    float LocalJump, Center, Weight;
+    float InputError, OutputError, Correction;
+    uint32_t FusionCycles;
+    uint8_t ValidCount, Ready, Valid, Paused; /* Ready 为历史已满，Valid 为本圈有值 */
+} KsPhaseFusionDebug;
+
+extern volatile KsPhaseFusionDebug g_stKsPhaseFusion;
+
+/* 单站单任务，每个精采样帧调用一次。无结果传丢标码，暂停时清空历史并直通。 */
+float KS_PhaseFusionProcess(const KsFusionParam *param, const KsFusionKey *key,
+                            float errorSilk, uint8_t paused);
+#endif
 
 #endif

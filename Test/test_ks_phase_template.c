@@ -1,6 +1,8 @@
 #include "../Common/Kesai_Process/ks_phase_template.h"
 #include <assert.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* 独立数值积分，验证台阶和斜边的高斯卷积。 */
@@ -114,8 +116,125 @@ static void check_phase(KsPhaseTemplateDirection direction, int negative, int cl
     }
 }
 
-int main(void)
+#if KS_PHASE_FUSION_ENABLE
+static const KsFusionParam params = {3.0f, 9.0f};
+
+static void check_fusion(void)
 {
+    KsFusionKey key = {.Color = 2};
+    for (int i = 1; i <= 40; ++i)
+    {
+        assert(KS_PhaseFusionProcess(&params, &key, 12.25f, 0) == 12.25f);
+        assert(g_stKsPhaseFusion.Ready == (i == 40));
+        assert(g_stKsPhaseFusion.ValidCount == i);
+    }
+    assert(g_stKsPhaseFusion.LocalJump == 0 && g_stKsPhaseFusion.Weight == 1);
+    for (int code = -32768; code <= -32766; ++code)
+    {
+        assert(KS_PhaseFusionProcess(&params, &key, (float)code, 0) == code);
+        assert(!g_stKsPhaseFusion.Valid && g_stKsPhaseFusion.ValidCount == 40);
+    }
+    assert(KS_PhaseFusionProcess(&params, &key, 19.5f, 1) == 19.5f);
+    assert(g_stKsPhaseFusion.Paused && g_stKsPhaseFusion.ValidCount == 0);
+    assert(KS_PhaseFusionProcess(&params, &key, 19.5f, 0) == 19.5f);
+    assert(g_stKsPhaseFusion.ValidCount == 1 && !g_stKsPhaseFusion.Ready);
+
+    /* 所有测量基准字段切换时都重新预热，切换当圈丢标也要复位。 */
+    for (size_t i = 0; i < sizeof(key); ++i)
+    {
+        KS_PhaseFusionProcess(&params, &key, 8, 0);
+        assert(g_stKsPhaseFusion.ValidCount == 2);
+        ((unsigned char *)&key)[i] ^= 1;
+        KS_PhaseFusionProcess(&params, &key, -32768, 0);
+        assert(g_stKsPhaseFusion.ValidCount == 0);
+        KS_PhaseFusionProcess(&params, &key, 8, 0);
+    }
+
+    const KsFusionParam bypass[] = {{0,9}, {3,0}, {100,9}};
+    for (int sign = -1; sign <= 1; sign += 2)
+    {
+        KS_PhaseFusionProcess(&params, &key, 0, 1);
+        for (int i = 0; i < 39; ++i)
+        {
+            float z = (float)((i*i*3) % 23) - 11;
+            assert(KS_PhaseFusionProcess(&params, &key, z, 0) == z);
+            if (i == 17) KS_PhaseFusionProcess(&params, &key, -32768, 0);
+        }
+        assert(g_stKsPhaseFusion.ValidCount == 39);
+        const float step = sign * 80.0f;
+        const float out = KS_PhaseFusionProcess(&params, &key, step, 0);
+        assert(g_stKsPhaseFusion.Ready && g_stKsPhaseFusion.Weight < 1);
+        assert(fabsf(out - step + sign * (1 - g_stKsPhaseFusion.Weight) * 9) < 0.0001f);
+        for (int i = 0; i < 3; ++i)
+            assert(KS_PhaseFusionProcess(&bypass[i], &key, step, 0) == step);
+        for (int i = 0; i < 80; ++i)
+        {
+            float y = KS_PhaseFusionProcess(&params, &key, step, 0);
+            assert(fabsf(y-step) <= (1-g_stKsPhaseFusion.Weight)*9 + 0.0001f);
+        }
+        assert(g_stKsPhaseFusion.Center == step && g_stKsPhaseFusion.LocalJump == 0);
+    }
+}
+
+/* 可选命令行参数为 MATLAB V3 导出的逐圈 CSV，每个文件独立冷启动。 */
+static void replay_fusion(const char *path)
+{
+    FILE *file = fopen(path, "r");
+    char line[1024];
+    assert(file && fgets(line, sizeof(line), file));
+    assert(strstr(line, "CompletedSilk,OutputSilk,CorrectionSilk,Ready,CenterSilk,LocalJumpSilk,Weight,"));
+    KsFusionKey key = {0};
+    KS_PhaseFusionProcess(&params, &key, 0, 1);
+    double maxError = 0;
+    unsigned rows = 0, ready = 0;
+    while (fgets(line, sizeof(line), file))
+    {
+        double v[15];
+        char *p = line;
+        for (int i = 0; i < 15; ++i)
+        {
+            char *end;
+            v[i] = strtod(p, &end);
+            assert(end != p && (i == 14 || *end == ','));
+            p = end + 1;
+        }
+        KsFusionParam setting = {(float)v[13], (float)v[14]};
+        const float input = isfinite(v[5]) ? (float)v[5] : -32768.0f;
+        const float result = KS_PhaseFusionProcess(&setting, &key, input, 0);
+        ++rows;
+        if (input == -32768.0f)
+        {
+            assert(result == input && !g_stKsPhaseFusion.Valid);
+            continue;
+        }
+        const double diff = fabs(result - v[6]);
+        assert(diff < 0.001 && g_stKsPhaseFusion.Ready == v[8]);
+        if (diff > maxError) maxError = diff;
+        assert(fabs(g_stKsPhaseFusion.Correction - v[7]) < 0.001);
+        assert(fabsf(g_stKsPhaseFusion.Correction) <= (1-g_stKsPhaseFusion.Weight)*setting.RadiusSilk);
+        if (v[8])
+        {
+            ++ready;
+            assert(fabs(g_stKsPhaseFusion.Center - v[9]) < 0.001);
+            assert(fabs(g_stKsPhaseFusion.LocalJump - v[10]) < 0.001);
+            assert(fabs(g_stKsPhaseFusion.Weight - v[11]) < 0.001);
+        }
+    }
+    assert(ready && !ferror(file));
+    fclose(file);
+    printf("%s: %u frames, %u ready, max error %.9f silk\n", path, rows, ready, maxError);
+}
+#endif
+
+int main(int argc, char **argv)
+{
+#if KS_PHASE_FUSION_ENABLE
+    check_fusion();
+    for (int i = 1; i < argc; ++i) replay_fusion(argv[i]);
+#else
+    (void)argc;
+    (void)argv;
+#endif
     check_shape(6, 6);
     check_shape(4, 2);
     check_shape(1, 1);

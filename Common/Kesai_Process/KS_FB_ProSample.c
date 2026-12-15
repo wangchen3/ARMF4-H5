@@ -96,7 +96,11 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	int16_t iErr_V_ToHmi =0;
 	int16_t iErr_H_ToHmi =0;
 #if KS_PHASE_REPORT_V_RAW_1
-	int16_t iPhaseErr_V = gc_iValueReferToLost;
+#if KS_PHASE_FUSION_ENABLE
+	float phaseErrorSilk = gc_iValueReferToLost;
+#else
+	int16_t phaseErrorSilk = gc_iValueReferToLost;
+#endif
 #endif
 	int16_t iGateWidthFinedPt;
 
@@ -345,7 +349,11 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 #if KS_PHASE_REPORT_V_RAW_1
 			if (iCalcResult > 0 && g_stKsPhaseShadow.Valid)
 			{
-				iPhaseErr_V = g_stKsPhaseShadow.NewError;
+#if KS_PHASE_FUSION_ENABLE
+				phaseErrorSilk = g_stKsPhaseShadow.ErrorSilk;
+#else
+				phaseErrorSilk = g_stKsPhaseShadow.NewError;
+#endif
 			}
 #else
 			(void)iCalcResult;
@@ -475,7 +483,30 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 		/* 本圈有有效 V3 结果时上报，未计算或匹配失败时上报丢失码。 */
 		if (i_iFineSampleFlag)
 		{
-			i_pstStParam_PDU_Up->iErr_V_Raw_1 = iPhaseErr_V;
+#if KS_PHASE_FUSION_ENABLE
+			/* 主站下发接入后只需替换参数来源。每帧调用一次，含丢标与模式切换帧。 */
+			static const KsFusionParam param = {KS_FUSION_REF_SILK, KS_FUSION_RADIUS_SILK};
+			const KsFusionKey key = {
+				.Color = i_pstStGlobalParam->byColorIdCur,
+				.Follow = i_pstStGlobalParam->byColorIdFollow,
+				.Signal = i_pstStGlobalParam->bySignalSelect,
+				.Polarity = (stStCalcParam_In.i_wParsingKeyWord >> 4) & 0x0f,
+				.MarkType = stStCalcParam_In.i_iMarkTypId,
+				.Arrange = stStCalcParam_In.i_iMarkArrangeId,
+				.Width = stStCalcParam_In.i_iMarkVLen,
+				.Height = stStCalcParam_In.i_iMarkHLen,
+				.DoubleGate = stStCalcParam_In.i_xFlag_Gate_double,
+				.FollowOther = stStCalcParam_In.i_xFlag_Follow_Other_V,
+				.Bipolar = byInclNegative10vSignal,
+				.Device = i_byType_Device
+			};
+			uint8_t paused = i_xFlag_SingleMode;
+#if KS_USE_OFFSET_LIGHT_AUTO
+			paused = paused || g_stOLA_Debug[0].active || g_stOLA_Debug[1].active;
+#endif
+			phaseErrorSilk = KS_PhaseFusionProcess(&param, &key, phaseErrorSilk, paused);
+#endif
+			i_pstStParam_PDU_Up->iErr_V_Raw_1 = (int16_t)phaseErrorSilk;
 		}
 #endif
 

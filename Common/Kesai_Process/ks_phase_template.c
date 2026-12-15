@@ -1,6 +1,10 @@
 #include "ks_phase_template.h"
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
+#if KS_PHASE_FUSION_ENABLE && (defined(__arm__) || defined(__thumb__) || defined(__ARMCC_VERSION))
+#include "ks_dwt_time.h"
+#endif
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -410,6 +414,109 @@ KsPhaseMatch KS_PhaseTemplateMatch(const uint16_t *samples, int count, float pit
     result.Valid = !result.AtLimit && leading >= 0.0f && leading <= count - 1;
     return result;
 }
+
+/* V3 纵向误差融合。只使用补全后的原始浮点误差更新历史。 */
+#if KS_PHASE_FUSION_ENABLE
+volatile KsPhaseFusionDebug g_stKsPhaseFusion;
+
+static struct
+{
+    KsFusionKey key;
+    float raw[KS_FUSION_HISTORY_SIZE];
+    uint8_t next, count;
+} fusionHistory;
+
+static float fusion_median(float *v, unsigned n)
+{
+    for (unsigned i = 1; i < n; ++i)
+    {
+        float value = v[i];
+        unsigned j = i;
+        while (j && v[j-1] > value)
+        {
+            v[j] = v[j-1];
+            --j;
+        }
+        v[j] = value;
+    }
+    return v[n/2];  /* 39 个差分或 15 个历史值，均为奇数 */
+}
+
+static void fusion_apply(KsPhaseFusionDebug *d)
+{
+    /* next 是满窗中最早的样本。临时数组只排序差分或中位数副本。 */
+    static float work[KS_FUSION_HISTORY_SIZE-1];
+    const unsigned n = KS_FUSION_HISTORY_SIZE - 1;
+    unsigned pos = fusionHistory.next;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        const float previous = fusionHistory.raw[pos];
+        if (++pos == KS_FUSION_HISTORY_SIZE) pos = 0;
+        work[i] = fusionHistory.raw[pos] - previous;
+    }
+    const float change = fusion_median(work, n);
+    for (unsigned i = 0; i < n; ++i)
+        work[i] = fabsf(work[i] - change);
+    d->LocalJump = (1.4826f / 1.41421356237f) * fusion_median(work, n);
+
+    /* pos 为当前圈，先后退再取样，中心不含当前圈。 */
+    for (unsigned i = 0; i < KS_FUSION_CENTER_SIZE; ++i)
+    {
+        if (!pos) pos = KS_FUSION_HISTORY_SIZE;
+        work[i] = fusionHistory.raw[--pos];
+    }
+    d->Center = fusion_median(work, KS_FUSION_CENTER_SIZE);
+    if (!(d->LocalJump > 0 && d->RefSilk > 0 && d->RadiusSilk > 0))
+        return;
+
+    const float ratio = d->RefSilk / d->LocalJump;
+    const float weight = ratio * ratio + 0.1122f;
+    if (weight >= 1.0f) return;
+    d->Weight = weight;
+    float offset = d->InputError - d->Center;
+    if (offset > d->RadiusSilk) offset = d->RadiusSilk;
+    if (offset < -d->RadiusSilk) offset = -d->RadiusSilk;
+    d->Correction = (weight - 1.0f) * offset;
+    d->OutputError += d->Correction;
+}
+
+float KS_PhaseFusionProcess(const KsFusionParam *param, const KsFusionKey *key,
+                            float errorSilk, uint8_t paused)
+{
+#ifdef KS_DWT_CYCCNT
+    const int timing = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
+    const uint32_t start = timing ? KS_DWT_CYCCNT : 0;
+#endif
+    if (paused || memcmp(&fusionHistory.key, key, sizeof(*key)) != 0)
+    {
+        fusionHistory.key = *key;
+        fusionHistory.next = fusionHistory.count = 0;
+    }
+
+    /* int16 最低三个编码依次为丢标、飞点和让料头，均不作为历史样本。 */
+    const uint8_t valid = errorSilk > INT16_MIN + 2 && errorSilk <= INT16_MAX;
+    KsPhaseFusionDebug d = {
+        .RefSilk = param->RefSilk, .RadiusSilk = param->RadiusSilk,
+        .InputError = errorSilk, .OutputError = errorSilk, .Weight = 1.0f,
+        .Valid = valid, .Paused = paused
+    };
+    if (valid && !paused)
+    {
+        fusionHistory.raw[fusionHistory.next] = errorSilk;
+        if (++fusionHistory.next == KS_FUSION_HISTORY_SIZE) fusionHistory.next = 0;
+        if (fusionHistory.count < KS_FUSION_HISTORY_SIZE) ++fusionHistory.count;
+        if (fusionHistory.count == KS_FUSION_HISTORY_SIZE) fusion_apply(&d);
+    }
+    d.ValidCount = fusionHistory.count;
+    d.Ready = fusionHistory.count == KS_FUSION_HISTORY_SIZE;
+#ifdef KS_DWT_CYCCNT
+    if (timing) d.FusionCycles = KS_DWT_CYCCNT - start;
+#endif
+    g_stKsPhaseFusion = d;
+    return d.OutputError;
+}
+
+#endif /* KS_PHASE_FUSION_ENABLE */
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options

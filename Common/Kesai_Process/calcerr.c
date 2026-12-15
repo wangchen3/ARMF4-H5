@@ -114,6 +114,9 @@ static KsPhaseShadow phase_shadow_result(const StCalcParam_In *input, const StCa
 		}
 		if (error > gc_iValueReferToSkipTheHeader && error <= 32767.0f)
 		{
+#if KS_PHASE_FUSION_ENABLE
+			shadow.ErrorSilk = error;
+#endif
 			shadow.NewError = (int16_t)error;
 			shadow.Valid = 1;
 		}
