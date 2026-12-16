@@ -1565,7 +1565,7 @@ static void vGateClusterByTriangle(LightDbscanT *pstDbscan,
     if (byTriMarkId >= pstTemplate->bySignalCount) return;
 
     short nTriRadius = pstTemplate->anRadii[byTriMarkId];
-    short nTriWidthMin = (short)((2 * nTriRadius + 1) * 2 / 3);// 宽度门=模板宽度2/3
+    short nTriWidthMin = (short)((2 * nTriRadius + 1) * 1 / 2);// 宽度门=模板宽度2/3
     memset(abyTried, 0, sizeof(abyTried));
 
     /* 外层循环天然有界:每轮要么选中并标记一个新簇(abyTried),
