@@ -1007,7 +1007,7 @@ static void KS_Usart3Fiber_RefreshSts(StGlobalParam* i_pstStGlobalParam)
 			KSSetDataBit(&wArmSt, 1u, 7);/* .7 正限位 */
 		if (KSGetDataBit(&i_pstStGlobalParam->wState_FiberMove, 1))
 			KSSetDataBit(&wArmSt, 1u, 1);/* .1 握手透传自保持(主站清零经邮箱落本地) */
-		i_pstStGlobalParam->wState_FiberMove = (i_pstStGlobalParam->wState_FiberMove & 0x0FC0u) | wArmSt;
+		i_pstStGlobalParam->wState_FiberMove = (i_pstStGlobalParam->wState_FiberMove & 0x0F40u) | wArmSt;
 	}
 }
 
