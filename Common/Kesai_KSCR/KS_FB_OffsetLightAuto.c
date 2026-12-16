@@ -177,6 +177,27 @@ static void measure(KS_OLA_ChannelContext *c, uint32_t now, int b, int p, int cl
     }
 }
 
+/* 显示抽点已完成双极性转换，非 Pro 机型还需撤销显示反色。
+ * 横向放大时仅有局部显示数据，改从整圈原始采样读取 0,5,...,3995。 */
+KS_OLA_RoundStats KS_OLA_ScanRound(const uint8_t *samples, uint16_t length,
+                                   uint8_t bipolar, uint8_t displayInverted)
+{
+    KS_OLA_RoundStats stats={0};
+    if (!samples || (length!=ROUND_POINTS && length!=5*ROUND_POINTS)) return stats;
+    unsigned stride=length/ROUND_POINTS;
+    unsigned mask=stride==1 ? (displayInverted ? 255u : 0u) : (bipolar ? 128u : 0u);
+    stats.min=ROUND_FULL;
+    for (unsigned j=0; j<ROUND_POINTS; ++j) {
+        uint8_t x=samples[j*stride]^mask;
+        if (x<stats.min) stats.min=x;
+        if (x>stats.max) stats.max=x;
+        if (x<ROUND_EDGE) ++stats.low;
+        if (x>ROUND_FULL-ROUND_EDGE) ++stats.high;
+    }
+    stats.valid=1;
+    return stats;
+}
+
 void KS_OLA_InputRound(const KS_OLA_RoundInput *in)
 {
     if (!g_byOLA_Enable || !in) return;
@@ -184,20 +205,11 @@ void KS_OLA_InputRound(const KS_OLA_RoundInput *in)
         KS_OLA_ChannelContext *c = &s_stChannel[ch];
         KS_OLA_Debug *d = &c->d;
         if ((!d->active && d->mode) || (d->mode == OLA_COARSE && !acceptFrame(c,in->sequence,in->now))) continue;
-        if (!in->samples[ch] || (in->length != ROUND_POINTS && in->length != 5*ROUND_POINTS)) { stop(c,OLA_BAD_INPUT); continue; }
+        const KS_OLA_RoundStats *stats=&in->stats[ch];
+        if (!stats->valid) { stop(c,OLA_BAD_INPUT); continue; }
         /* 无新基线的圈可用于丢弃混合采样，不能参与粗调决策或稳定计数。 */
         if (d->mode==OLA_COARSE && !in->baselineFresh) continue;
-        unsigned mask=d->selection.bipolar ? 128 : 0;
-        int stride=in->length/ROUND_POINTS;
-        int low=0,high=0,lo=ROUND_FULL,hi=0;
-        /* 只读 0,5,...,3995，与人机缩放、翻转及滤波无关。基线已转换，不能再翻转。 */
-        for (int j=0;j<ROUND_POINTS;++j) {
-            int x=in->samples[ch][j*stride]^mask;
-            if (x<lo) lo=x;
-            if (x>hi) hi=x;
-            if (x<ROUND_EDGE) ++low;
-            if (x>ROUND_FULL-ROUND_EDGE) ++high;
-        }
+        int low=stats->low, high=stats->high, lo=stats->min, hi=stats->max;
         if (in->baselineFresh) d->roundBase=in->baseline[ch];
         d->roundLow=low; d->roundHigh=high;
         d->roundMin=lo; d->roundMax=hi; d->roundHeight=hi-lo;

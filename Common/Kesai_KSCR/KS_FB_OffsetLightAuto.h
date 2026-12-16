@@ -44,9 +44,12 @@ typedef struct {
     float volts[2];
 } KS_OLA_ControlOutput;
 typedef struct {
+    uint16_t low, high; /* counts of samples on each rail, including zero */
+    uint8_t min, max, valid;
+} KS_OLA_RoundStats;
+typedef struct {
     uint32_t now, sequence;
-    const uint8_t *samples[2]; /* selected RGB, 800 raw bytes or 4000 with stride 5 */
-    uint16_t length;
+    KS_OLA_RoundStats stats[2]; /* snapshot before in-place HMI filtering */
     uint8_t baselineFresh; /* both selected channels recomputed on this round */
     uint8_t baseline[2];   /* existing 4000-point baseline, already converted to 0..255 */
 } KS_OLA_RoundInput;
@@ -92,6 +95,9 @@ extern volatile KS_OLA_Debug g_stOLA_Debug[2];
 void KS_OLA_Init(void);
 /* Query before processing a new turn. Only active coarse adjustment needs this. */
 uint8_t KS_OLA_NeedsRoundBaseline(void);
+/* 800 display points already have bipolar conversion. Only zoom needs raw 4000. */
+KS_OLA_RoundStats KS_OLA_ScanRound(const uint8_t *samples, uint16_t length,
+                                   uint8_t bipolar, uint8_t displayInverted);
 void KS_OLA_InputRound(const KS_OLA_RoundInput *input);
 void KS_OLA_InputFine(const KS_OLA_FineInput *input);
 void KS_OLA_Process(const KS_OLA_ControlInput *input, KS_OLA_ControlOutput *output);

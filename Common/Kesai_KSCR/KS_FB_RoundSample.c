@@ -6,6 +6,10 @@
  */
 //2025.7.22.102459|wei.n|移植
 #include "KS_FB_RoundSample.h"
+#include "KS_FB_OffsetLightAuto.h"
+#if KS_USE_OFFSET_LIGHT_AUTO
+extern uint32_t App_OLA_Tick(void);
+#endif
 #include "StSample.h"
 #include "stdlib.h"
 #include "modbus485.h"
@@ -364,6 +368,10 @@ void KsGetSampleInf_V2(	uint8_t* pxDealRsData,//处理粗采样数据标志@处�
 	uint8_t xDealRsDataDne = *pxDealRsDataDne;
 	//轮询处理
 	uint8_t byRoundId = *pbyRoundId;//轮询id@外部输入
+#if KS_USE_OFFSET_LIGHT_AUTO
+    static KS_OLA_RoundInput olaRound;
+    static uint8_t t1Ready, t1Rgb, t1Bipolar;
+#endif
 	if(byRoundId>=6)//非法值处理
 		byRoundId = 0;
 
@@ -470,6 +478,28 @@ void KsGetSampleInf_V2(	uint8_t* pxDealRsData,//处理粗采样数据标志@处�
 				  i_pstStGlobalParam->xFlag_SlaveUseCmm_Pro/*设备类型@1:月光宝盒pro 0:月光宝盒*/
 				  );
 
+#if KS_USE_OFFSET_LIGHT_AUTO
+        /* 轮询前两拍是当前 T1、T2。显示滤波会原地改写数组，先保存各路统计量。 */
+        if (byRoundId==1) t1Ready=0;
+        if (g_byOLA_Enable && (byRoundId==1 || byRoundId==2)) {
+            uint8_t bipolar=(i_pstStGlobalParam->dwFlag_Ctl>>9)&1u;
+            uint8_t zoom=(i_pstStGlobalParam->uiSomeCtlBit_RW>>3)&1u;
+            const uint8_t *data=zoom ? apbyRoundData[0] : apbyRoundData_PumpPoint[0];
+            olaRound.stats[byRoundId-1]=KS_OLA_ScanRound(
+                bySignalSelect<3 && apbyRoundData[0] ? data : NULL,
+                zoom ? MAX_ROUND_POINT : PUMPPOINT, bipolar, i_pstStGlobalParam->xFlag_SlaveUseCmm_Pro!=1);
+            if (byRoundId==1) {
+                t1Rgb=bySignalSelect;
+                t1Bipolar=bipolar;
+                t1Ready=1;
+                olaRound.baselineFresh=xCalcBaseLineEn;
+            } else {
+                t1Ready=t1Ready && t1Bipolar==bipolar &&
+                    t1Rgb==GET_CUR_CHANNEL_RGB(i_pstStGlobalParam->bySignalSelect,1);
+                olaRound.baselineFresh=olaRound.baselineFresh && xCalcBaseLineEn;
+            }
+        }
+#endif
 		//2026.4.30.154318 同步
 		//2026.4.22.151841+粗采样波形美化
 		//需要确认执行时间
@@ -573,6 +603,17 @@ void KsGetSampleInf_V2(	uint8_t* pxDealRsData,//处理粗采样数据标志@处�
 		}
 
 		i_pstStGlobalParam->wBaseLineVer++;//基线已刷新，版本号+1，供偏移自调握手
+#if KS_USE_OFFSET_LIGHT_AUTO
+        /* 同圈两路统计量与原有 4000 点基线一起提交，每圈只递增一次序号。 */
+        if (g_byOLA_Enable && t1Ready) {
+            olaRound.now=App_OLA_Tick();
+            ++olaRound.sequence;
+            olaRound.baseline[0]=(uint8_t)i_pstStGlobalParam->fBaseLine_T1_OffsetCtl;
+            olaRound.baseline[1]=(uint8_t)i_pstStGlobalParam->fBaseLine_T2_OffsetCtl;
+            KS_OLA_InputRound(&olaRound);
+        }
+        t1Ready=0;
+#endif
 	}
 	if(xDealRsDataDne)
 	{

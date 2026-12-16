@@ -132,11 +132,13 @@ static void roundMarks(int b0,int p0,int q0,int b1,int p1,int q1,int length)
         memset(coarse[ch],255,sizeof coarse[ch]); /* 非抽样点不参与 */
         for (int k=0;k<800;k++) {
             int value=ch ? (k<8?p1:k<16?q1:b1) : (k<8?p0:k<16?q0:b0);
-            coarse[ch][k*stride]=(uint8_t)(value^(ch?128:0));
+            coarse[ch][k*stride]=(uint8_t)(value^((ch && length==4000)?128:0));
         }
     }
-    KS_OLA_RoundInput in={control.now,seq,{coarse[0],coarse[1]},(uint16_t)length,
-                          1,{(uint8_t)b0,(uint8_t)b1}};
+    KS_OLA_RoundInput in={.now=control.now,.sequence=seq,.baselineFresh=1,
+                          .baseline={(uint8_t)b0,(uint8_t)b1}};
+    for (int ch=0;ch<2;ch++)
+        in.stats[ch]=KS_OLA_ScanRound(coarse[ch],(uint16_t)length,control.selection[ch].bipolar,0);
     KS_OLA_InputRound(&in);
     for (int j=0;j<7;j++) process(1);
 }
@@ -150,10 +152,13 @@ static void suppliedBaselineTest(void)
 {
     setup();start(OLA_COARSE);
     memset(coarse[0],100,800);
-    memset(coarse[1],155^128,800);
+    memset(coarse[1],155,800);
     coarse[0][0]=64; coarse[0][799]=192;
-    coarse[1][0]=191^128; coarse[1][799]=63^128;
-    KS_OLA_RoundInput in={5,1,{coarse[0],coarse[1]},800,0,{100,155}};
+    coarse[1][0]=191; coarse[1][799]=63;
+    KS_OLA_RoundInput in={.now=5,.sequence=1,.baseline={100,155}};
+    for (int ch=0;ch<2;ch++)
+        in.stats[ch]=KS_OLA_ScanRound(coarse[ch],800,control.selection[ch].bipolar,0);
+    memset(coarse,0,sizeof coarse); /* 显示滤波后不能影响已取出的统计量 */
     for(int k=1;k<=5;k++) {
         control.now=in.now=5*k;
         in.sequence=k;
@@ -168,6 +173,29 @@ static void suppliedBaselineTest(void)
     assert(D(0).roundBase==64 && D(1).roundBase==191);
     assert(D(0).amplitude==128 && D(1).amplitude==128);
     assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
+}
+
+/* 整圈显示与放大回退必须得到相同的零点、贴边数和极值。 */
+static void displayRoundTest(void)
+{
+    uint8_t display[800], raw[4000];
+    for (int bipolar=0;bipolar<=1;bipolar++) for (int inverted=0;inverted<=1;inverted++) {
+        memset(raw,255,sizeof raw);
+        for (int i=0;i<800;i++) {
+            int x=i==0 ? 0 : i==1 ? 1 : i==798 ? 254 : i==799 ? 255 : 80;
+            raw[5*i]=(uint8_t)(x^(bipolar ? 128 : 0));
+            display[i]=(uint8_t)(inverted ? 255-x : x);
+        }
+        KS_OLA_RoundStats a=KS_OLA_ScanRound(display,800,bipolar,inverted);
+        KS_OLA_RoundStats b=KS_OLA_ScanRound(raw,4000,bipolar,inverted);
+        assert(a.valid && a.min==0 && a.max==255 && a.low==2 && a.high==2);
+        assert(b.valid && a.min==b.min && a.max==b.max && a.low==b.low && a.high==b.high);
+        display[0]=display[1]=display[798]=display[799]=display[2];
+        a=KS_OLA_ScanRound(display,800,bipolar,inverted);
+        assert(a.min==80 && a.max==80 && !a.low && !a.high);
+    }
+    assert(!KS_OLA_ScanRound(NULL,800,0,0).valid);
+    assert(!KS_OLA_ScanRound(display,799,0,0).valid);
 }
 
 static void coarseSpeedTest(void)
@@ -511,6 +539,7 @@ int main(void)
     simulate(0,0,10000,40000,1);
     simulate(20000,21800,23000,24600,0);
     assert(actions[0]==1 && actions[1]==1);
+    displayRoundTest();
     suppliedBaselineTest();
     coarseSpeedTest();
     saturatedLightTest();
@@ -539,7 +568,9 @@ int main(void)
     /* 贴边平线、异常门、无响应及初始限位。 */
     setup();start(OLA_FINE);
     memset(coarse[0],0,4000);
-    KS_OLA_RoundInput r={0,1,{coarse[0],coarse[1]},4000,0,{0,0}};
+    KS_OLA_RoundInput r={.sequence=1};
+    for (int ch=0;ch<2;ch++)
+        r.stats[ch]=KS_OLA_ScanRound(coarse[ch],4000,control.selection[ch].bipolar,0);
     KS_OLA_InputRound(&r);
     mark(0,0,0);mark(1,10000,40000);
     for (int i=0;i<12;i++) fine[1][i]=0;

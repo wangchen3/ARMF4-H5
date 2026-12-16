@@ -470,34 +470,6 @@ void App_Run(void)
 					&byChannel_T1T2_Cur,//当前轮询T1 T2通道
 					&xDealRsDataDne);//粗采样处理完成了
 
-
-#if KS_USE_OFFSET_LIGHT_AUTO
-      /* KsGetSampleInf_V2 每拍处理一路，返回 1/2 时分别已完成当前 T1/T2。
-       * wBaseLineVer 在不重算的圈也递增，只有 xCalcBaseLine 有效才使用本圈基线。 */
-      if (xDealRsData) {
-          static uint8_t t1Rgb, t1Bipolar;
-          uint8_t bipolar=(stStGlobalParam.dwFlag_Ctl>>9)&1u;
-          if (byRoundId==1) {
-              t1Rgb=bySignalSelect_Cur;
-              t1Bipolar=bipolar;
-          } else if (byRoundId==2 && g_byOLA_Enable && t1Bipolar==bipolar &&
-                     t1Rgb==GET_CUR_CHANNEL_RGB(stStGlobalParam.bySignalSelect,1)) {
-              static uint32_t sequence;
-              const uint8_t *rgb[] = {pbyRoundData1,pbyRoundData2,pbyRoundData3,
-                                      pbyRoundData4,pbyRoundData5,pbyRoundData6};
-              unsigned t2=bySignalSelect_Cur;
-              KS_OLA_RoundInput frame = {
-                  .now=g_dwTimeCount_10ms, .sequence=++sequence,
-                  .samples={t1Rgb<3 ? rgb[2*t1Rgb] : NULL, t2<3 ? rgb[2*t2+1] : NULL},
-                  .length=MAX_ROUND_POINT, .baselineFresh=xCalcBaseLine,
-                  .baseline={(uint8_t)stStGlobalParam.fBaseLine_T1_OffsetCtl,
-                             (uint8_t)stStGlobalParam.fBaseLine_T2_OffsetCtl}
-              };
-              KS_OLA_InputRound(&frame);
-          }
-      }
-#endif
-
 	  //在处理粗采样的时候按照当前轮询的id处理
 	  xUpdateRsData_Hmi = FALSE;
 	  if(xDealRsData || xDealRsDataDne)//xDealRsData标志在最后一个通道会清零,但是会置位完成标志
