@@ -203,7 +203,9 @@ typedef struct
 	uint8_t byOuterCoff;//外滑窗系数 *10
 	uint8_t byInnerCoff;//内滑窗系数 *10
 
-	uint8_t abyRsv_93[19];	//参数预留
+	int16_t iWA_RefJitter_Grp;  // 本系参考跳动，单位 0.1 丝
+	int16_t iWA_FuseRadius_Grp; // 本系融合半径，单位 0.1 丝
+	uint8_t abyRsv_95[15];
 	//全自动套印 删除iKcode_Mark_Interval和iTaps_Mark_Interval 添加aiCurModeMidPoint-> byOuterCoff  41+4-26=19
 	//美化 xRsMorphFilter->abyRsMorphFilter_Rsv 46-5=41
 	//全自动套印 57-11=46
@@ -216,9 +218,9 @@ typedef struct
 	uint16_t	wCHK;	//校验码
 	uint8_t		byIDX_V;	//纵向误差索引
 	uint8_t		byIDX_H;	//横向误差索引
-	int16_t		iErr_V_Raw;	//纵向误差原始值-跟前色
+	int16_t		iErr_V_Raw;	//主站当前跟踪方式的原始阈值误差
 	int16_t		iErr_H_Raw;	//横向误差原始值-跟前色
-	int16_t		iErr_V_Raw_1;	//纵向误差原始值-跟任意色
+	int16_t		iErr_V_Raw_1;	//bit16 关：另一路阈值误差；开：V3 补全误差
 	int16_t		iErr_H_Raw_1;	//横向误差原始值-跟任意色
 	uint16_t 	uiFSampleCounter;	//精采样计数
 }StParam_PDU_Up,*LP_StParam_PDU_Up;

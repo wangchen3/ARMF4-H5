@@ -426,6 +426,58 @@ static struct
     uint8_t next, count;
 } fusionHistory;
 
+/* 只重置本站历史，保留 95 号参数和超时计时。 */
+void KS_PhaseFusionReset(void)
+{
+    fusionHistory.next = fusionHistory.count = 0;
+    g_stKsPhaseFusion = (KsPhaseFusionDebug){ .Weight = 1.0f };
+}
+
+#if KS_FUSION_USE_MASTER_PARAM
+/* 通信和精采样均在主循环执行。停机时可能没有精采样，收到清零帧就复位。 */
+static KsFusionParam fusionParam;
+typedef enum { WA_WAIT, WA_READY, WA_ZERO, WA_INVALID, WA_TIMEOUT } KsMasterState;
+static KsMasterState masterState;
+static uint32_t last95;
+
+void KS_PhaseFusionMasterPoll(uint32_t now, uint8_t fresh95, int16_t ref10, int16_t radius10)
+{
+    if (masterState != WA_WAIT && masterState != WA_TIMEOUT &&
+        (uint32_t)(now - last95) >= KS_FUSION_TIMEOUT_10MS)
+    {
+        masterState = WA_TIMEOUT;
+        fusionParam = (KsFusionParam){0};
+        KS_PhaseFusionReset();
+    }
+    if (!fresh95) return;
+    last95 = now;
+
+    /* PLC 筛选 1 <= ref < 50，R = 3*ref。两项分别取整，允许 2 个码的偏差。
+     * 旧主站的预留字节和越界值不能直接作为参数使用。 */
+    const int delta = radius10 - 3 * ref10;
+    if (ref10 >= 10 && ref10 <= 500 && radius10 >= 30 && radius10 <= 1500 &&
+        delta >= -2 && delta <= 2)
+    {
+        fusionParam = (KsFusionParam){ref10 * 0.1f, radius10 * 0.1f};
+        masterState = WA_READY;
+        return;
+    }
+
+    /* 0/0 表示停机或主站预热。只在进入该状态时清一次，随后允许并行积累。 */
+    const KsMasterState state = (ref10 == 0 && radius10 == 0) ? WA_ZERO : WA_INVALID;
+    if (masterState != state) KS_PhaseFusionReset();
+    masterState = state;
+    fusionParam = (KsFusionParam){0};
+}
+#else
+static const KsFusionParam fusionParam = {KS_FUSION_REF_SILK, KS_FUSION_RADIUS_SILK};
+#endif
+
+const KsFusionParam *KS_PhaseFusionParams(void)
+{
+    return &fusionParam;
+}
+
 static float fusion_median(float *v, unsigned n)
 {
     for (unsigned i = 1; i < n; ++i)

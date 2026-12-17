@@ -119,6 +119,78 @@ static void check_phase(KsPhaseTemplateDirection direction, int negative, int cl
 #if KS_PHASE_FUSION_ENABLE
 static const KsFusionParam params = {3.0f, 9.0f};
 
+static void check_phase_reset(void)
+{
+    KsFusionKey key = {.Color = 5};
+    const KsFusionParam *p = KS_PhaseFusionParams();
+    const KsFusionParam before = *p;
+    for (unsigned i = 0; i < KS_FUSION_HISTORY_SIZE; ++i)
+        KS_PhaseFusionProcess(p, &key, (float)i, 0);
+    assert(g_stKsPhaseFusion.Ready);
+    KS_PhaseFusionReset();
+    assert(!g_stKsPhaseFusion.Ready && !g_stKsPhaseFusion.ValidCount && !g_stKsPhaseFusion.Valid);
+    assert(p->RefSilk == before.RefSilk && p->RadiusSilk == before.RadiusSilk);
+    assert(KS_PhaseFusionProcess(p, &key, 12.5f, 0) == 12.5f);
+    assert(g_stKsPhaseFusion.ValidCount == 1);
+    KS_PhaseFusionReset();
+}
+
+static void check_param_source(void)
+{
+    const KsFusionParam *p = KS_PhaseFusionParams();
+#if KS_FUSION_USE_MASTER_PARAM
+    KsFusionKey key = {0};
+    assert(p->RefSilk == 0 && p->RadiusSilk == 0);
+    KS_PhaseFusionMasterPoll(0, 0, 20, 60); /* 未收到新 95 */
+    assert(p->RefSilk == 0 && p->RadiusSilk == 0);
+    KS_PhaseFusionMasterPoll(1, 1, 0, 0);
+    for (int i = 0; i < 39; ++i)
+    {
+        if (i == 5) KS_PhaseFusionMasterPoll(31, 1, 0, 0);
+        if (i == 10) KS_PhaseFusionMasterPoll(61, 1, 20, 60);
+        const float z = (float)((i*i*3) % 23) - 11;
+        assert(KS_PhaseFusionProcess(p, &key, z, 0) == z);
+        assert(g_stKsPhaseFusion.ValidCount == i + 1);
+    }
+    assert(p->RefSilk == 2 && p->RadiusSilk == 6);
+    assert(KS_PhaseFusionProcess(p, &key, 80, 0) < 80);
+    assert(g_stKsPhaseFusion.Ready && g_stKsPhaseFusion.Correction >= -6);
+    /* PLC 独立取整，R 用收到的值。正常参数变化不丢历史。 */
+    KS_PhaseFusionMasterPoll(91, 1, 23, 70);
+    KS_PhaseFusionProcess(p, &key, 12, 0);
+    assert(fabsf(g_stKsPhaseFusion.RefSilk - 2.3f) < 1e-5f);
+    assert(g_stKsPhaseFusion.RadiusSilk == 7 && g_stKsPhaseFusion.Ready);
+
+    /* 停机期间没有精采样，即使下一帧之前已恢复有效参数也必须重新预热。 */
+    KS_PhaseFusionMasterPoll(121, 1, 0, 0);
+    assert(!g_stKsPhaseFusion.Ready && !g_stKsPhaseFusion.ValidCount);
+    KS_PhaseFusionMasterPoll(151, 1, 500, 1500);
+    assert(p->RefSilk == 50 && p->RadiusSilk == 150);
+    assert(KS_PhaseFusionProcess(p, &key, 80, 0) == 80);
+    assert(g_stKsPhaseFusion.ValidCount == 1);
+
+    const int16_t bad[][2] = {{-1,30}, {10,0}, {0,30}, {9,30}, {501,1500},
+                              {500,1501}, {30,60}, {INT16_MIN,INT16_MAX}};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+    {
+        KS_PhaseFusionMasterPoll(181, 1, 10, 30);
+        assert(p->RefSilk == 1 && p->RadiusSilk == 3);
+        KS_PhaseFusionMasterPoll(182, 1, bad[i][0], bad[i][1]);
+        assert(p->RefSilk == 0 && p->RadiusSilk == 0);
+        assert(KS_PhaseFusionProcess(p, &key, -12, 0) == -12);
+    }
+    const uint32_t tick = UINT32_MAX - 10;
+    KS_PhaseFusionMasterPoll(tick, 1, 20, 60);
+    KS_PhaseFusionMasterPoll(tick + KS_FUSION_TIMEOUT_10MS - 1, 0, 20, 60);
+    assert(p->RefSilk == 2);
+    KS_PhaseFusionMasterPoll(tick + KS_FUSION_TIMEOUT_10MS, 0, 20, 60);
+    assert(p->RefSilk == 0 && p->RadiusSilk == 0);
+    assert(!g_stKsPhaseFusion.ValidCount);
+#else
+    assert(p->RefSilk == KS_FUSION_REF_SILK && p->RadiusSilk == KS_FUSION_RADIUS_SILK);
+#endif
+}
+
 static void check_fusion(void)
 {
     KsFusionKey key = {.Color = 2};
@@ -228,7 +300,13 @@ static void replay_fusion(const char *path)
 
 int main(int argc, char **argv)
 {
+    for (unsigned bit = 0; bit < 32; ++bit)
+        assert(KS_PHASE_ENABLED(1u << bit) == (KS_PHASE_REPORT_V_RAW_1 && bit == 16));
+    assert(!KS_PHASE_ENABLED(0xfffeffffu));
+    assert(KS_PHASE_ENABLED(0xffffffffu) == !!KS_PHASE_REPORT_V_RAW_1);
 #if KS_PHASE_FUSION_ENABLE
+    check_param_source();
+    check_phase_reset();
     check_fusion();
     for (int i = 1; i < argc; ++i) replay_fusion(argv[i]);
 #else

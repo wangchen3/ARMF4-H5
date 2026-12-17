@@ -18,12 +18,6 @@
 #include "ks_conf_err.h"
 #include "ks_phase_template.h"
 
-/* 临时对比：1 用 iErr_V_Raw_1 上报 V3 纵向误差；0 恢复副字段原用途。 */
-#ifndef KS_PHASE_REPORT_V_RAW_1
-#define KS_PHASE_REPORT_V_RAW_1 1
-#endif
-
-
 //计算误差输入明细
 StCalcParam_In stStCalcParam_In;
 //计算误差输出明细
@@ -114,6 +108,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	//byInclNegative10vSignal = GetBit_DWORD(i_pstStGlobalParam->dwFlag_Ctl,9);//获取双极性开关标志
 	// 2025.7.28.162708|wei.n|+
 	stStCalcParam_In.Flag_Ctl.dwFlag=i_pstStGlobalParam->dwFlag_Ctl;
+	const uint8_t phaseEnabled = KS_PHASE_ENABLED(stStCalcParam_In.Flag_Ctl.dwFlag);
 
 	byInclNegative10vSignal= stStCalcParam_In.Flag_Ctl.Bits32_Sets.Type_Sensor;
 	if( byInclNegative10vSignal )												/* 处理±10V电眼信号 */
@@ -322,24 +317,26 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 		}
 		else
 		{
-			/* 固定光斑的理论模板仅在当前标记几何变化时重建，供新误差算法使用。 */
-			KsPhaseTemplateDirection direction = KS_PHASE_TEMPLATE_UNSUPPORTED;
-			switch (stStCalcParam_In.i_iMarkTypId)
+			if (phaseEnabled)
 			{
-				case MARK_TYPE_TRAPE_VFLP:
-				case MARK_TYPE_TRAPE_VFLN:
-				case MARK_TYPE_TRIANGLE_R:
-					direction = KS_PHASE_TEMPLATE_STRAIGHT_FIRST;
-					break;
-				case MARK_TYPE_TRAPE_VBLP:
-				case MARK_TPYE_TRAPE_VBLN:
-				case MARK_TYPE_TRIANGLE_L:
-					direction = KS_PHASE_TEMPLATE_STRAIGHT_LAST;
-					break;
+				KsPhaseTemplateDirection direction = KS_PHASE_TEMPLATE_UNSUPPORTED;
+				switch (stStCalcParam_In.i_iMarkTypId)
+				{
+					case MARK_TYPE_TRAPE_VFLP:
+					case MARK_TYPE_TRAPE_VFLN:
+					case MARK_TYPE_TRIANGLE_R:
+						direction = KS_PHASE_TEMPLATE_STRAIGHT_FIRST;
+						break;
+					case MARK_TYPE_TRAPE_VBLP:
+					case MARK_TPYE_TRAPE_VBLN:
+					case MARK_TYPE_TRIANGLE_L:
+						direction = KS_PHASE_TEMPLATE_STRAIGHT_LAST;
+						break;
+				}
+				/* 92# 的 C 沿扫描方向，B 垂直于扫描方向。 */
+				KS_PhaseTemplatePrepare(direction,
+						stStCalcParam_In.i_iMarkVLen, stStCalcParam_In.i_iMarkHLen);
 			}
-			/* 92# 的 C 沿扫描方向，B 垂直于扫描方向。 */
-			KS_PhaseTemplatePrepare(direction,
-					stStCalcParam_In.i_iMarkVLen, stStCalcParam_In.i_iMarkHLen);
 			//重新调用新的计算误差
 			const int16_t iCalcResult = KS_CalcError_ARC(
 					i_puiFineData1,
@@ -347,7 +344,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 					dwAdrStCalcParam_In,
 					dwAdrStCalcParam_Out);
 #if KS_PHASE_REPORT_V_RAW_1
-			if (iCalcResult > 0 && g_stKsPhaseShadow.Valid)
+			if (phaseEnabled && iCalcResult > 0 && g_stKsPhaseShadow.Valid)
 			{
 #if KS_PHASE_FUSION_ENABLE
 				phaseErrorSilk = g_stKsPhaseShadow.ErrorSilk;
@@ -458,6 +455,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 		if(stStCalcParam_Out.o_iRtn_V!=0)//丢失
 		{
 			i_pstStParam_PDU_Up->iErr_V_Raw= -32768;
+			i_pstStParam_PDU_Up->iErr_V_Raw_1 = gc_iValueReferToLost; /* 关补全后不残留上一圈结果 */
 			iErr_V_ToHmi=-32768;//发送给人机的
 		}
 		else
@@ -480,12 +478,11 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 		}
 
 #if KS_PHASE_REPORT_V_RAW_1
-		/* 本圈有有效 V3 结果时上报，未计算或匹配失败时上报丢失码。 */
-		if (i_iFineSampleFlag)
+		/* 只覆盖副字段。关时保留另一跟踪色，开时 V3 匹配失败报丢标。 */
+		if (phaseEnabled && i_iFineSampleFlag)
 		{
 #if KS_PHASE_FUSION_ENABLE
-			/* 主站下发接入后只需替换参数来源。每帧调用一次，含丢标与模式切换帧。 */
-			static const KsFusionParam param = {KS_FUSION_REF_SILK, KS_FUSION_RADIUS_SILK};
+			/* 每帧使用最近一次有效的参数，参数更新不改变测量基准。 */
 			const KsFusionKey key = {
 				.Color = i_pstStGlobalParam->byColorIdCur,
 				.Follow = i_pstStGlobalParam->byColorIdFollow,
@@ -504,7 +501,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 #if KS_USE_OFFSET_LIGHT_AUTO
 			paused = paused || g_stOLA_Debug[0].active || g_stOLA_Debug[1].active;
 #endif
-			phaseErrorSilk = KS_PhaseFusionProcess(&param, &key, phaseErrorSilk, paused);
+			phaseErrorSilk = KS_PhaseFusionProcess(KS_PhaseFusionParams(), &key, phaseErrorSilk, paused);
 #endif
 			i_pstStParam_PDU_Up->iErr_V_Raw_1 = (int16_t)phaseErrorSilk;
 		}

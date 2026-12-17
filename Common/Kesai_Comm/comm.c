@@ -12,6 +12,13 @@
 
 
 #include "comm.h"
+#include "ks_phase_template.h"
+#include <stddef.h>
+
+_Static_assert(sizeof(StParam_PDU_Dn) == 60 && offsetof(StParam_PDU_Dn, wCHK) == 58,
+               "Downlink PDU layout mismatch");
+_Static_assert(sizeof(StPdu_Dn_95) == 57 && offsetof(StPdu_Dn_95, iWA_RefJitter_Grp) == 38
+               && offsetof(StPdu_Dn_95, iWA_FuseRadius_Grp) == 40, "PDU 95 layout mismatch");
 #include "gt_rn_struct.h"
 #include "calcerr.h"
 #include "KesaiAPI.h"
@@ -956,6 +963,15 @@ void KS_FB_FE_COMM_MASTER_OUT(
 		i_pstStGlobalParam->iGateSaEx 						= i_pstStParam_Mailbox_Output->iGateSaEx;
 		i_pstStGlobalParam->rAdjust_V 						= i_pstStParam_Mailbox_Output->rAdjust_V;
 		i_pstStGlobalParam->rAdjust_H 						= i_pstStParam_Mailbox_Output->rAdjust_H;
+		/* 即使两次精采样之间关掉又打开，也不能沿用上次补全的匹配结果或历史。 */
+		if (KS_PHASE_ENABLED(i_pstStGlobalParam->dwFlag_Ctl ^ i_pstStParam_Mailbox_Output->dwFlag_Ctl))
+		{
+			g_stKsPhaseShadow.Valid = 0;
+			g_stKsPhaseShadow.MatchCycles = 0;
+#if KS_PHASE_FUSION_ENABLE
+			KS_PhaseFusionReset();
+#endif
+		}
 		i_pstStGlobalParam->dwFlag_Ctl 						= i_pstStParam_Mailbox_Output->dwFlag_Ctl;
 		//2026.5.27.102840//双极性根据设备类型区分
 		if(i_pstStGlobalParam->xFlag_SlaveUseCmm_Pro)//使用月光宝盒Pro，默认双极性
@@ -1275,6 +1291,9 @@ void KS_FB_FE_COMM_MASTER
 		//从这里开始程序
 		*i_pxFlag_Timeouts_Sync= 0;
 		dwTimeCUR= *i_pdwTimeCount_10ms;
+#if KS_PHASE_FUSION_ENABLE && KS_FUSION_USE_MASTER_PARAM
+		uint8_t fresh95 = 0;
+#endif
 
 		//pdu报文处理
 		wDwordNum_Tmp= KS_GetNumOfDwordUsed(MAX_PDU_CMD_BYTES_DN);
@@ -1295,6 +1314,10 @@ void KS_FB_FE_COMM_MASTER
 			{
 				if(iLastRcvd_PkdId_PduCmd!=pstStProtocol_Pdu_Dn->byPkgId)
 				{
+#if KS_PHASE_FUSION_ENABLE && KS_FUSION_USE_MASTER_PARAM
+					/* FPGA 会重复返回同一帧。只在 CRC 通过且命令切换到 95 时续期。 */
+					fresh95 = (pstStProtocol_Pdu_Dn->byPkgId == 95);
+#endif
 					dwLastOptSuccessful_pdu=dwTimeCUR;
 					iLastRcvd_PkdId_PduCmd=pstStProtocol_Pdu_Dn->byPkgId;
 				}
@@ -1376,6 +1399,12 @@ void KS_FB_FE_COMM_MASTER
 		{
 			;//读取失败
 		}
+#if KS_PHASE_FUSION_ENABLE && KS_FUSION_USE_MASTER_PARAM
+		/* 即使本次读取失败或仅收到其它命令，也检查 95 号参数的有效期。 */
+		KS_PhaseFusionMasterPoll(dwTimeCUR, fresh95,
+				i_pstStPdu_Dn_95_Monitored->iWA_RefJitter_Grp,
+				i_pstStPdu_Dn_95_Monitored->iWA_FuseRadius_Grp);
+#endif
 	}
 
 	//这里开始处理Mailbox通讯

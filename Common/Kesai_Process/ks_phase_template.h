@@ -8,9 +8,20 @@
 #define KS_PHASE_TEMPLATE_CAPACITY 2049
 #define KS_PHASE_GATE_CAPACITY 3000
 
-/* 0 恢复 V3 未融合的副字段。参考值和半径暂用固定值，单位 0.01 mm。 */
+/* Mailbox dwFlag_Ctl.16 由主站按物理轴设置。V3 只覆盖副字段，主字段始终走阈值法。 */
+#ifndef KS_PHASE_REPORT_V_RAW_1
+#define KS_PHASE_REPORT_V_RAW_1 1
+#endif
+#define KS_PHASE_CTL_MASK (1u << 16)
+#define KS_PHASE_ENABLED(flags) (KS_PHASE_REPORT_V_RAW_1 && (((flags) & KS_PHASE_CTL_MASK) != 0u))
+
+/* 0 恢复 V3 未融合的副字段。 */
 #ifndef KS_PHASE_FUSION_ENABLE
 #define KS_PHASE_FUSION_ENABLE 1
+#endif
+/* 1 使用主站 95 号报文，0 使用下方固定值调试。1 丝 = 0.01 mm。 */
+#ifndef KS_FUSION_USE_MASTER_PARAM
+#define KS_FUSION_USE_MASTER_PARAM 1
 #endif
 
 typedef enum
@@ -88,6 +99,14 @@ typedef struct
     float RefSilk;
     float RadiusSilk;
 } KsFusionParam;
+
+const KsFusionParam *KS_PhaseFusionParams(void);
+void KS_PhaseFusionReset(void);
+#if KS_FUSION_USE_MASTER_PARAM
+/* GLINKII 每轮 5 × 60 ms，连续约 5 轮未更新则直通。 */
+#define KS_FUSION_TIMEOUT_10MS 150u
+void KS_PhaseFusionMasterPoll(uint32_t now, uint8_t fresh95, int16_t ref10, int16_t radius10);
+#endif
 
 /* 每个字段都来自本圈参数，按字节比较，不包含逐圈变化的波门位置。 */
 typedef struct

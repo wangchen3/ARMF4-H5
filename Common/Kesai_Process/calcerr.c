@@ -1366,6 +1366,8 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 	pstStCalcParam_Out->aiHerror_Gate[1]= (int16_t)pstStCalcParam_In->alrHerrRes_2[1];
 
 	/* 旁路只读本圈数据。旧误差缓冲、丢标状态和主站输出均由原链路生成。 */
+	if (!KS_PHASE_ENABLED(pstStCalcParam_In->Flag_Ctl.dwFlag))
+		return 1;
 #if defined(__arm__) || defined(__thumb__) || defined(__ARMCC_VERSION)
 	const int dwt_on = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
 	const uint32_t start = dwt_on ? KS_DWT_CYCCNT : 0;
