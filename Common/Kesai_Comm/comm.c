@@ -967,7 +967,6 @@ void KS_FB_FE_COMM_MASTER_OUT(
 		if (KS_PHASE_ENABLED(i_pstStGlobalParam->dwFlag_Ctl ^ i_pstStParam_Mailbox_Output->dwFlag_Ctl))
 		{
 			g_stKsPhaseShadow.Valid = 0;
-			g_stKsPhaseShadow.MatchCycles = 0;
 #if KS_PHASE_FUSION_ENABLE
 			KS_PhaseFusionReset();
 #endif

@@ -12,13 +12,13 @@
 extern "C" {
 #endif
 
-enum { OLA_IDLE_CMD, OLA_COARSE, OLA_FINE, OLA_CANCEL };
+enum { OLA_IDLE_CMD, OLA_COARSE, OLA_FINE, OLA_CANCEL, OLA_GATE_EDIT };
 enum { OLA_NONE, OLA_OFFSET, OLA_LIGHT };
 typedef enum {
     OLA_IDLE, OLA_INIT, OLA_SAMPLE, OLA_CHECK, OLA_RECOVER,
     OLA_IDENTIFY_OFFSET, OLA_IDENTIFY_LIGHT, OLA_BUILD_MODEL, OLA_CALCULATE,
     OLA_APPLY, OLA_WAIT_APPLY, OLA_WAIT_STABLE, OLA_VERIFY, OLA_DONE, OLA_ERROR,
-    OLA_RESTORE, OLA_SKIPPED
+    OLA_RESTORE, OLA_SKIPPED, OLA_GATE_EDITED
 } KS_OLA_State;
 typedef enum {
     OLA_OK, OLA_STOPPED, OLA_OLD_BUSY, OLA_LINK_LOST, OLA_MANUAL,
@@ -88,7 +88,7 @@ typedef struct {
 } KS_OLA_Debug;
 
 /* Live Expressions: enable=1 previews new frames until the first command.
- * Command 1 = whole turn, 2 = flagged weak marks, 3 = cancel. Enable=0 always releases control.
+ * Command 1 = whole turn, 2 = flagged weak marks, 3 = cancel, 4 = gate edit (new confirmation required). Enable=0 always releases control.
  * A completed run stays visible until the next start or a disable/enable cycle. */
 extern volatile uint8_t g_byOLA_Enable, g_byOLA_Command;
 extern volatile KS_OLA_Debug g_stOLA_Debug[2];
@@ -102,8 +102,39 @@ void KS_OLA_InputRound(const KS_OLA_RoundInput *input);
 void KS_OLA_InputFine(const KS_OLA_FineInput *input);
 void KS_OLA_Process(const KS_OLA_ControlInput *input, KS_OLA_ControlOutput *output);
 void KS_OLA_DacNotify(const KS_OLA_DacEvent *event);
+/* F4/H5 glue: callbacks borrow existing business data. No HAL needed for host tests. */
+#if defined(USE_HAL_DRIVER) || defined(KS_OLA_ADAPTER_TEST)
+#include "calcerr.h"
+struct tagVisuCommData;
+void KS_OLA_BindClock(const volatile uint32_t *ticks);
+void KS_OLA_RequestBaseline(uint8_t *refresh);
+void KS_OLA_OnRoundChannel(const StGlobalParam *p, unsigned id, unsigned rgb,
+                           uint8_t fresh, const uint8_t *raw, const uint8_t *display);
+void KS_OLA_OnRoundReady(const StGlobalParam *p);
+void KS_OLA_OnRegistration(const StGlobalParam *p, const StCalcParam_Out *result,
+                           const uint16_t *t1, const uint16_t *t2, unsigned gate1, unsigned gate2,
+                           int fineFlag, int calculated);
+void KS_OLA_Run(uint8_t online, StGlobalParam *p, uint8_t useV2, volatile uint16_t *period,
+                volatile uint16_t *stable, volatile uint32_t *elapsed);
+void KS_OLA_OnDac(uint8_t channel, uint8_t action, uint16_t code, int16_t result);
+void KS_OLA_OnHmi(uint8_t write, const StGlobalParam *p, struct tagVisuCommData *hmi);
+uint8_t KS_OLA_PauseFusion(uint8_t single);
+#endif
 #ifdef __cplusplus
 }
 #endif
+#else
+/* No samples, state, clock or 485 traffic when disabled. Keep the original controller. */
+#define KS_OLA_BindClock(...)      ((void)0)
+#define KS_OLA_RequestBaseline(...) ((void)0)
+#define KS_OLA_OnRoundChannel(...) ((void)0)
+#define KS_OLA_OnRoundReady(...)   ((void)0)
+#define KS_OLA_OnRegistration(...) ((void)0)
+#define KS_OLA_OnDac(...)          ((void)0)
+#define KS_OLA_OnHmi(...)          ((void)0)
+#define KS_OLA_PauseFusion(single) (single)
+#define KS_OLA_Run(online,p,v2,period,stable,elapsed) do { \
+    if (online) KS_AutoFocusCtl_MoonPro(1,p,period,stable,elapsed); \
+} while (0)
 #endif
 #endif

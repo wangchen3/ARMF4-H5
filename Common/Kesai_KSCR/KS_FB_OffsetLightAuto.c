@@ -1,4 +1,4 @@
-/* 偏移与光源联合自调。只在主循环调用，不访问硬件，不持有采样指针。
+/* 偏移与光源联合自调。主循环串行调用，末尾集中适配 ARM，不持有采样指针。
  * 输入电压 V，辨识和限幅 mV，时间戳单位 10 ms。调试命令见同名头文件。 */
 #include "KS_FB_OffsetLightAuto.h"
 #if KS_USE_OFFSET_LIGHT_AUTO
@@ -11,11 +11,11 @@
 enum {
     OFFSET_MIN = 1, OFFSET_MAX = 5000, LIGHT_MIN = 0, LIGHT_MAX = 5000,
     ROUND_POINTS = 800, ROUND_FULL = 255, ROUND_MARGIN = 64, ROUND_AMP = 128,
-    ROUND_EDGE = 2, DROWN_SPAN = 30, ROUND_MAX_MV = 100,
-    ROUND_SEARCH_MV = 300, ROUND_DIM_MAX_MV = 300, ROUND_FAR = 16,
+    ROUND_EDGE = 2, DROWN_SPAN = 30, ROUND_MAX_MV = 120, RESTORE_MV = 100,
+    ROUND_SEARCH_MV = 350, ROUND_DIM_MAX_MV = 350, ROUND_FAR = 16,
     FULL = 65532, RAIL = 64, MARGIN = 1024, MIN_MARK = 512,
     WEAK_LIMIT = 2500, AIM = 3000,
-    PROBE = 10, MAX_STEP = 100, MIN_RESPONSE = 48,
+    RECOVERY_MV = 10, PROBE = 15, MAX_STEP = 120, MIN_RESPONSE = 48,
     ROUND_FRAMES = 2, FINE_FRAMES = 3, ROUND_NOISE = 3, FINE_NOISE = 384,
     WAIT_MIN = 10, OBSERVE = 4, DAC_TIMEOUT = 50, FRAME_TIMEOUT = 1000,
     STABLE_TIMEOUT = 3000, RUN_TIMEOUT = 18000, MAX_STEPS = 30, ROUND_MAX_STEPS = 40,
@@ -30,7 +30,7 @@ typedef struct {
     uint32_t started, lastFrame, windowStart, waitingSince;
     uint16_t minB, maxB, minP, maxP, beforeB, beforeP, code;
     int16_t left, right, target;
-    uint8_t discard, seen, inRange, previousClip, clip, stall, mismatch;
+    uint8_t discard, seen, inRange, previousClip, clip, stall, mismatch, badShape;
     uint8_t independent, returning, probing, wholeRail;
 } KS_OLA_ChannelContext;
 static KS_OLA_ChannelContext s_stChannel[2];
@@ -270,21 +270,25 @@ static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t no
         fail(c,c->wholeRail ? OLA_NEED_COARSE : OLA_NO_MARK);
         return;
     }
-    int half=(peak+b)/2,first=-1,last=-1;
-    /* 单个尖刺不构成另一枚色标。 */
-    int previous=0;
-    for (int k=0; k<n; ++k) {
-        if (point(raw,k,rev)<half) { previous=0; continue; }
-        if (!previous) { previous=1; continue; }
-        if (first<0) first=k-1;
-        else if (k-last>3) { fail(c,OLA_BAD_GATE); return; }
-        last=k;
+    /* 人工确认后忽略孤立的短噪声段，近邻缺口合并。多个有效段、跨门
+     * 或两端背景不一致时暂停调整，连续三帧都异常才判错。 */
+    int half=(peak+b)/2, first=-1, last=-1, segments=0;
+    for (int k=0; k<n;) {
+        if (point(raw,k,rev)<half) { ++k; continue; }
+        int begin=k;
+        while (k<n && point(raw,k,rev)>=half) ++k;
+        if (k-begin<3) continue;
+        if (first<0) first=begin;
+        if (last<0 || begin-last>3) ++segments;
+        last=k-1;
     }
-    if (first<edge || last>=n-edge || last-first<2 ||
+    if (segments!=1 || first<edge || last>=n-edge ||
         magnitude(left-right) > (peak-b)/4+FINE_NOISE) {
-        fail(c,OLA_BAD_GATE);
+        d->stableCount=0;
+        if (++c->badShape>=FINE_FRAMES) fail(c,OLA_BAD_GATE);
         return;
     }
+    c->badShape=0;
     d->width=last-first+1;
     int clip = (b<=RAIL || low>=edge/2 ? CLIP_B : 0) |
                (maxRun>=2 || peak>=FULL-RAIL ? CLIP_P : 0);
@@ -325,8 +329,8 @@ static void schedule(KS_OLA_ChannelContext *c, int action, int delta)
     int next=action==OLA_OFFSET ? limit(v+delta,OFFSET_MIN,OFFSET_MAX)
                                 : limit(v+delta,LIGHT_MIN,LIGHT_MAX);
     if (d->restoring) next=d->bestMv[action-1];
-    if (d->mode==OLA_COARSE) {
-        int cap=ROUND_MAX_MV;
+    if (d->restoring || d->mode==OLA_COARSE) {
+        int cap=d->restoring ? RESTORE_MV : ROUND_MAX_MV;
         if (action==OLA_OFFSET && !d->restoring && pinned(d)) cap=ROUND_SEARCH_MV;
         else if (saturatedDimming(c,action,next-v)) cap=ROUND_DIM_MAX_MV;
         next=v+limit(next-v,-cap,cap);
@@ -382,7 +386,7 @@ static void coarse(KS_OLA_ChannelContext *c)
         /* 贴边时实际越界深度未知。弱标后续增光还会挤占基线余量。 */
         if (c->clip) gap=ROUND_FULL;
         else if (d->amplitude<ROUND_AMP) gap+=limit(ROUND_AMP-d->amplitude,0,32)/2;
-        int stepMv=gap<=2 ? 10 : gap<=8 ? 25 : gap<=20 ? 50 : ROUND_MAX_MV;
+        int stepMv=gap<=2 ? 10 : gap<=8 ? 30 : gap<=20 ? 60 : ROUND_MAX_MV;
         if (shift>0) c->left=u+1;
         else c->right=u-1;
         if (c->left>c->right) { fail(c,OLA_LIMIT); return; }
@@ -395,13 +399,13 @@ static void coarse(KS_OLA_ChannelContext *c)
 
     /* 无法平移容纳时才减光。幅值不足才增光，够用即停。 */
     int pct;
-    if (peakBlocked || lower>upper) pct=(peakBlocked || lower-upper>20) ? -10 : -5;
+    if (peakBlocked || lower>upper) pct=(peakBlocked || lower-upper>20) ? -12 : -6;
     else if (d->amplitude<ROUND_AMP) {
         int missing=ROUND_AMP-d->amplitude;
-        pct=missing<=8 ? 2 : missing<=32 ? 5 : 10;
+        pct=missing<=8 ? 2 : missing<=32 ? 6 : 12;
     } else { stop(c,OLA_OK); return; }
     int amount=(v*magnitude(pct)+50)/100;
-    if (!amount) amount=v ? 1 : PROBE;
+    if (!amount) amount=v ? 1 : RECOVERY_MV;
     schedule(c,OLA_LIGHT,pct>0 ? amount : -amount);
 }
 
@@ -413,11 +417,11 @@ static void recover(KS_OLA_ChannelContext *c)
     d->modelMask=0;
     c->returning=c->independent=c->probing=0;
     int shift=0;
-    if (c->clip==CLIP_P && b>2*MARGIN) shift=-PROBE;
-    if (c->clip==CLIP_B && d->peak<FULL-2*MARGIN) shift=PROBE;
+    if (c->clip==CLIP_P && b>2*MARGIN) shift=-RECOVERY_MV;
+    if (c->clip==CLIP_B && d->peak<FULL-2*MARGIN) shift=RECOVERY_MV;
     if (rev) shift=-shift;
     if (shift && u+shift>=OFFSET_MIN && u+shift<=OFFSET_MAX) schedule(c,OLA_OFFSET,shift);
-    else schedule(c,OLA_LIGHT,-PROBE);
+    else schedule(c,OLA_LIGHT,-RECOVERY_MV);
 }
 
 static void identify(KS_OLA_ChannelContext *c)
@@ -644,6 +648,34 @@ static int gateOK(const KS_OLA_Selection *s)
            s->width>=32 && s->total==s->width*s->gateCount;
 }
 
+/* 移门终止整个任务，包括等待写入和回退。新任务必须有新的启动命令。 */
+static int gateMoved(const KS_OLA_ControlInput *in)
+{
+    for (int i=0;i<2;++i) {
+        const KS_OLA_Debug *d=&s_stChannel[i].d;
+        const KS_OLA_Selection *a=&d->selection, *b=&in->selection[i];
+        if (d->mode==OLA_FINE && (a->start!=b->start || a->secondStart!=b->secondStart ||
+                                 a->width!=b->width)) return 1;
+    }
+    return 0;
+}
+
+static void releaseGate(void)
+{
+    for (int i=0;i<2;++i) {
+        KS_OLA_ChannelContext *c=&s_stChannel[i];
+        KS_OLA_Debug *d=&c->d;
+        uint8_t mode=d->mode;
+        int16_t u=d->currentMv[0],v=d->currentMv[1];
+        memset(c,0,sizeof *c);
+        d->state=OLA_GATE_EDITED;
+        d->mode=mode;
+        d->currentMv[0]=u;
+        d->currentMv[1]=v;
+        g_stOLA_Debug[i]=*d;
+    }
+}
+
 void KS_OLA_Process(const KS_OLA_ControlInput *in, KS_OLA_ControlOutput *out)
 {
     if (!out) return;
@@ -652,6 +684,11 @@ void KS_OLA_Process(const KS_OLA_ControlInput *in, KS_OLA_ControlOutput *out)
     uint8_t cmd=g_byOLA_Command, enabled=g_byOLA_Enable;
     if (cmd) g_byOLA_Command=0;
     int busy=s_stChannel[0].d.active || s_stChannel[1].d.active;
+    if (enabled && (busy || g_stOLA_Debug[0].active || g_stOLA_Debug[1].active) &&
+        (cmd==OLA_GATE_EDIT || (cmd!=OLA_CANCEL && in->online && gateMoved(in)))) {
+        releaseGate();
+        return;
+    }
     int start=enabled && !busy && (cmd==OLA_COARSE || cmd==OLA_FINE);
     for (int ch=0; ch<2; ++ch) {
         KS_OLA_ChannelContext *c=&s_stChannel[ch];
@@ -711,4 +748,248 @@ void KS_OLA_Process(const KS_OLA_ControlInput *in, KS_OLA_ControlOutput *out)
         g_stOLA_Debug[ch]=*d;
     }
 }
+
+#if defined(USE_HAL_DRIVER) || defined(KS_OLA_ADAPTER_TEST)
+#include "modbus485.h"
+#include "KS_FB_DacOutCtl.h"
+
+/* 工程适配层。仅保存常驻时钟地址及数值快照，不持有采样、通讯或误差结构指针。 */
+static struct {
+    const volatile uint32_t *ticks;
+    KS_OLA_RoundInput round;
+    uint32_t fineSeq;
+    uint8_t t1Ready, rgb, bipolar, owned, enabled, hmiEnabled, syncOutput, waitRelease;
+} port;
+
+static uint32_t now(void) { return *port.ticks; }
+
+void KS_OLA_BindClock(const volatile uint32_t *ticks)
+{
+    KS_OLA_Init();
+    memset(&port,0,sizeof port);
+    port.ticks=ticks;
+}
+
+void KS_OLA_RequestBaseline(uint8_t *refresh)
+{
+    if (KS_OLA_NeedsRoundBaseline()) *refresh=1;
+}
+
+uint8_t KS_OLA_PauseFusion(uint8_t single)
+{
+    return single || g_stOLA_Debug[0].active || g_stOLA_Debug[1].active;
+}
+
+/* 两拍分别在原地显示滤波前取统计量，基线更新后一次提交。 */
+void KS_OLA_OnRoundChannel(const StGlobalParam *p, unsigned id, unsigned rgb,
+                           uint8_t fresh, const uint8_t *raw, const uint8_t *display)
+{
+    if (id==1 || !g_byOLA_Enable) port.t1Ready=0;
+    if (!g_byOLA_Enable || (id!=1 && id!=2)) return;
+    unsigned bipolar=(p->dwFlag_Ctl>>9)&1u, zoom=(p->uiSomeCtlBit_RW>>3)&1u;
+    port.round.stats[id-1]=KS_OLA_ScanRound(rgb<3 && raw ? (zoom ? raw : display) : NULL,
+            zoom ? 5*ROUND_POINTS : ROUND_POINTS, bipolar, !p->xFlag_SlaveUseCmm_Pro);
+    if (id==1) {
+        port.rgb=rgb;
+        port.bipolar=bipolar;
+        port.t1Ready=1;
+        port.round.baselineFresh=fresh;
+    } else {
+        port.t1Ready=port.t1Ready && port.bipolar==bipolar &&
+                     port.rgb==GET_CUR_CHANNEL_RGB(p->bySignalSelect,1) &&
+                     rgb==GET_CUR_CHANNEL_RGB(p->bySignalSelect,2);
+        port.round.baselineFresh=port.round.baselineFresh && fresh;
+    }
+}
+
+void KS_OLA_OnRoundReady(const StGlobalParam *p)
+{
+    if (g_byOLA_Enable && port.t1Ready) {
+        port.round.now=now();
+        ++port.round.sequence;
+        port.round.baseline[0]=(uint8_t)p->fBaseLine_T1_OffsetCtl;
+        port.round.baseline[1]=(uint8_t)p->fBaseLine_T2_OffsetCtl;
+        KS_OLA_InputRound(&port.round);
+    }
+    port.t1Ready=0;
+}
+
+void KS_OLA_OnRegistration(const StGlobalParam *p, const StCalcParam_Out *result,
+                           const uint16_t *t1, const uint16_t *t2, unsigned gate1, unsigned gate2,
+                           int fineFlag, int calculated)
+{
+    if (!g_byOLA_Enable || fineFlag!=1 || calculated<=0) return;
+    int n=p->iGateWidthFinePt_Act;
+    KS_OLA_FineInput frame={
+        .now=now(), .sequence=++port.fineSeq, .samples={t1,t2},
+        .length=(n>0 && (unsigned)n<=sizeof p->auiFSDataT1/sizeof(uint16_t)) ? n : 0,
+        .gate={gate1<2 ? gate1 : 2, gate2<2 ? gate2 : 2}
+    };
+    for (int ch=0;ch<2;++ch) {
+        if (frame.gate[ch]>=2) continue; /* InputFine 拒绝不匹配的门号 */
+        const StSignalParsingGroupDetail *detail=&result->astStSignalParsingGroupDetail[frame.gate[ch]];
+        frame.baseline[ch]=detail->alrBase[ch];
+        frame.amplitude[ch]=detail->alrSignalEffectiveScope[ch];
+    }
+    KS_OLA_InputFine(&frame);
+}
+
+void KS_OLA_OnDac(uint8_t channel, uint8_t action, uint16_t code, int16_t result)
+{
+    if (!g_byOLA_Enable) return;
+    KS_OLA_DacEvent event={now(),channel,action,result==0,code};
+    KS_OLA_DacNotify(&event);
+}
+
+static uint8_t controlStep(uint8_t online, StGlobalParam *p, uint8_t useV2)
+{
+    if (!g_byOLA_Enable && !port.enabled && !g_byOLA_Command) return 0;
+    port.enabled=g_byOLA_Enable;
+    if (!port.enabled || (g_byOLA_Command && !port.owned)) port.t1Ready=0;
+    KS_OLA_ControlInput in = {0};
+    KS_OLA_ControlOutput out;
+    in.now = now();
+    in.online = online;
+    in.smallSignalMask = KS_SMALL_SIGNAL_MASK(p->dwFlag_Ctl);
+    in.legacyBusy = (p->uiSomeCtlBit_RW & ((1u<<4)|(1u<<9))) != 0;
+    in.offset[0] = p->rOffset_T1;
+    in.offset[1] = p->rOffset_T2;
+    in.light[0] = p->rSource_Light_T1;
+    in.light[1] = p->rSource_Light_T2;
+    for (int ch=0; ch<2; ++ch) {
+        KS_OLA_Selection *s = &in.selection[ch];
+        s->device = p->xFlag_SlaveUseCmm_Pro;
+        s->rgb = GET_CUR_CHANNEL_RGB(p->bySignalSelect, ch+1);
+        s->bipolar = (p->dwFlag_Ctl >> 9) & 1u;
+        s->width = p->iGateWidthFnPt;
+        s->total = p->iGateWidthFinePt_Act;
+        s->start = p->iGateSa;
+        s->gateCount = 1;
+        if (p->xFlag_Gate_Double) {
+            s->secondStart = p->iGateSaEx;
+            s->gateCount = 0;
+            if ((p->dwFlag_Sts & ((1u<<12)|(1u<<9))) &&
+                (p->byMarkArrangeModal==MARK_ARRANGE_VFOR || p->byMarkArrangeModal==MARK_ARRANGE_VREV)) {
+                s->gateCount = 2;
+                s->gate = p->byMarkArrangeModal==MARK_ARRANGE_VFOR ? 1-ch : ch;
+            }
+        }
+        /* 第二阶段只使用当前套色链算出的门内特征。V2 未接入，门内基线至少需 250 点。 */
+        if (useV2 || p->byArcFineSampleType || s->total<=0 ||
+            ((p->dwFlag_Ctl & (1u<<1)) && s->width<250) ||
+            (unsigned)s->width > sizeof(((StSignalParsingGroupDetail *)0)->auiFSampData_Filtered[0])/sizeof(uint16_t) ||
+            (unsigned)s->total>sizeof p->auiFSDataT1 / sizeof p->auiFSDataT1[0]) s->gateCount=0;
+        s->reverse = ((p->dwFlag_Ctl >> ((s->gate ? 11 : 2)+ch)) & 1u) ^ !s->device;
+    }
+    KS_OLA_Process(&in,&out);
+    if (out.action[0]==OLA_OFFSET) p->rOffset_T1=out.volts[0];
+    if (out.action[0]==OLA_LIGHT)  p->rSource_Light_T1=out.volts[0];
+    if (out.action[1]==OLA_OFFSET) p->rOffset_T2=out.volts[1];
+    if (out.action[1]==OLA_LIGHT)  p->rSource_Light_T2=out.volts[1];
+    return out.owned;
+}
+
+/* 首拍仍让旧控制器走未启动分支清理二分状态，断链也能取消任务。 */
+void KS_OLA_Run(uint8_t online, StGlobalParam *p, uint8_t useV2, volatile uint16_t *period,
+                volatile uint16_t *stable, volatile uint32_t *elapsed)
+{
+    uint8_t previous=port.owned;
+    port.owned=controlStep(online,p,useV2);
+    if (previous && !port.owned) {
+        port.syncOutput=1;
+        port.waitRelease=1;
+    }
+    if (!online) return;
+    if (previous) {
+        *period=0;
+        *stable=0;
+        *elapsed=0;
+    }
+    if (!previous || !port.owned)
+        KS_AutoFocusCtl_MoonPro(1,p,period,stable,elapsed);
+}
+
+static uint16_t KsOlaStatus(uint8_t wasEnabled)
+{
+	const volatile KS_OLA_Debug *t1 = &g_stOLA_Debug[0], *t2 = &g_stOLA_Debug[1];
+	uint8_t cmd = g_byOLA_Command;
+	if (!g_byOLA_Enable)
+		return 0;
+	if (t1->active || t2->active)
+		return (t1->active ? t1->mode : t2->mode) == OLA_COARSE ? 1 : 2;
+	/* 485 在状态机之前执行。接到新启动命令时立即撤销上一轮的结果。 */
+	if (cmd == OLA_COARSE || cmd == OLA_FINE)
+		return cmd == OLA_COARSE ? 1 : 2;
+	/* 重新使能时，状态机要到本轮通讯之后才清除上次的调试快照。 */
+	if (!wasEnabled)
+		return 0;
+	if (t1->state == OLA_GATE_EDITED || t2->state == OLA_GATE_EDITED) return 8;
+	if (t1->state == OLA_ERROR || t2->state == OLA_ERROR)
+	{
+		for (int ch = 0; ch < 2; ++ch)
+		{
+			const volatile KS_OLA_Debug *d = &g_stOLA_Debug[ch];
+			if (d->error == OLA_STOPPED || d->error == OLA_MANUAL ||
+			    d->restoreError == OLA_STOPPED || d->restoreError == OLA_MANUAL)
+				return 6;
+		}
+		return 5;
+	}
+	if (t1->state == OLA_SKIPPED && t2->state == OLA_SKIPPED)
+		return 7;
+	if ((t1->state == OLA_DONE || t1->state == OLA_SKIPPED) &&
+	    (t2->state == OLA_DONE || t2->state == OLA_SKIPPED))
+		return t1->mode == OLA_COARSE ? 3 : 4;
+	return 0;
+}
+
+/* 仅在当前任务期间和交还控制的首拍保护四个电压字。其他 485 字原样处理。 */
+void KS_OLA_OnHmi(uint8_t write, const StGlobalParam *p, struct tagVisuCommData *hmi)
+{
+    Data_RW *rw=&hmi->data_RW;
+    const Data_RW *last=&hmi->data_RW_Bak;
+    DynaData_WO_485_Ex *wo=&hmi->dynaData_WO_Ex;
+    int active=g_stOLA_Debug[0].active || g_stOLA_Debug[1].active;
+    int pending=g_byOLA_Command==OLA_COARSE || g_byOLA_Command==OLA_FINE;
+    if (!rw->byOLA_Command) port.waitRelease=0;
+    if (write && rw->byAxisId && rw->byOLA_Enable<=1) {
+        g_byOLA_Enable=(uint8_t)rw->byOLA_Enable;
+        uint16_t cmd=rw->byOLA_Command;
+        /* 按钮/拖动事件优先。对实际写入且改变门址的帧作兜底，不比较自动跟踪的位置。 */
+        if ((active || pending) && (rw->iGateSa!=last->iGateSa ||
+                                   (p->xFlag_Gate_Double && rw->iGateSaEx!=last->iGateSaEx)))
+            cmd=OLA_GATE_EDIT;
+        if (!g_byOLA_Enable) g_byOLA_Command=0;
+        else if (cmd==OLA_GATE_EDIT || cmd==OLA_CANCEL) {
+            g_byOLA_Command=(uint8_t)cmd;
+            port.waitRelease=1;
+        } else if (!active && !port.waitRelease && (cmd==OLA_COARSE || cmd==OLA_FINE) &&
+                   g_byOLA_Command==OLA_IDLE_CMD) {
+            g_byOLA_Command=(uint8_t)cmd;
+            port.waitRelease=1;
+        }
+    }
+    if ((active || port.syncOutput || pending || g_byOLA_Command==OLA_COARSE || g_byOLA_Command==OLA_FINE)
+        && write && rw->byAxisId) {
+        rw->uiOffset_T1=(uint16_t)mv(p->rOffset_T1);
+        rw->uiSource_Light_T1=(uint16_t)mv(p->rSource_Light_T1);
+        rw->uiOffset_T2=(uint16_t)mv(p->rOffset_T2);
+        rw->uiSource_Light_T2=(uint16_t)mv(p->rSource_Light_T2);
+    }
+    port.syncOutput=0;
+    rw->byOLA_Enable=g_byOLA_Enable;
+    rw->byOLA_Command=0;
+    wo->byOLA_Status=KsOlaStatus(port.hmiEnabled);
+    port.hmiEnabled=g_byOLA_Enable;
+    for (int i=0;i<2;++i) {
+        const volatile KS_OLA_Debug *d=&g_stOLA_Debug[i];
+        uint16_t error=0;
+        if (wo->byOLA_Status && d->mode && !pending &&
+            g_byOLA_Command!=OLA_COARSE && g_byOLA_Command!=OLA_FINE)
+            error=d->restoreError ? d->restoreError : d->error;
+        if (i) wo->wOLA_Error_T2=error;
+        else wo->wOLA_Error_T1=error;
+    }
+}
+#endif /* ARM */
 #endif /* KS_USE_OFFSET_LIGHT_AUTO */

@@ -2681,56 +2681,9 @@ _Static_assert(offsetof(Data_RW, awRsv_RdWr) == (3197 - 3121) * sizeof(uint16_t)
 /* 只写扩展区首字对应人机 0121，报文起始地址为 120。 */
 _Static_assert(sizeof(DynaData_WO_485_Ex) == 120 * sizeof(uint16_t), "485 WO Ex size");
 _Static_assert(offsetof(DynaData_WO_485_Ex, byOLA_Status) == (154 - 121) * sizeof(uint16_t), "OLA status address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T1) == (155 - 121) * sizeof(uint16_t), "OLA T1 error address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T2) == (156 - 121) * sizeof(uint16_t), "OLA T2 error address");
 
-#if KS_USE_OFFSET_LIGHT_AUTO
-/* 只写通道 0154 汇总两路任务。任一路仍在调整或回退时，不提前报告最终结果。 */
-static uint16_t KsOlaStatus(uint8_t wasEnabled)
-{
-	const volatile KS_OLA_Debug *t1 = &g_stOLA_Debug[0], *t2 = &g_stOLA_Debug[1];
-	uint8_t cmd = g_byOLA_Command;
-	if (!g_byOLA_Enable)
-		return 0;
-	if (t1->active || t2->active)
-		return (t1->active ? t1->mode : t2->mode) == OLA_COARSE ? 1 : 2;
-	/* 485 在状态机之前执行。接到新启动命令时立即撤销上一轮的结果。 */
-	if (cmd == OLA_COARSE || cmd == OLA_FINE)
-		return cmd == OLA_COARSE ? 1 : 2;
-	/* 重新使能时，状态机要到本轮通讯之后才清除上次的调试快照。 */
-	if (!wasEnabled)
-		return 0;
-	if (t1->state == OLA_ERROR || t2->state == OLA_ERROR)
-	{
-		for (int ch = 0; ch < 2; ++ch)
-		{
-			const volatile KS_OLA_Debug *d = &g_stOLA_Debug[ch];
-			if (d->error == OLA_STOPPED || d->error == OLA_MANUAL ||
-			    d->restoreError == OLA_STOPPED || d->restoreError == OLA_MANUAL)
-				return 6;
-		}
-		return 5;
-	}
-	if (t1->state == OLA_SKIPPED && t2->state == OLA_SKIPPED)
-		return 7;
-	if ((t1->state == OLA_DONE || t1->state == OLA_SKIPPED) &&
-	    (t2->state == OLA_DONE || t2->state == OLA_SKIPPED))
-		return t1->mode == OLA_COARSE ? 3 : 4;
-	return 0;
-}
-
-static void KsUpdateOlaRw(uint8_t xHmiToLocal, Data_RW *rw)
-{
-	if (xHmiToLocal && rw->byAxisId != 0 && rw->byOLA_Enable <= 1)
-	{
-		g_byOLA_Enable = (uint8_t)rw->byOLA_Enable;
-		/* 整字校验后再转为字节，避免 0x0101 等非法值误触发。 */
-		if (g_byOLA_Enable && rw->byOLA_Command >= OLA_COARSE && rw->byOLA_Command <= OLA_CANCEL)
-			g_byOLA_Command = (uint8_t)rw->byOLA_Command;
-	}
-	/* 使能保持。命令由主循环消费，清空通讯镜像供下一次整区回写。 */
-	rw->byOLA_Enable = g_byOLA_Enable;
-	rw->byOLA_Command = 0;
-}
-#endif
 
 //485通讯数据的赋值
 //更新读写数据
@@ -2748,9 +2701,7 @@ void KsUpdateDataRw(uint8_t xHmiToLocal,
 	//2026.11.05.161337//xi.hy//增加人机分辨率变量
 	uint16_t iHmi_Display_Points=600;
 
-#if KS_USE_OFFSET_LIGHT_AUTO
-	KsUpdateOlaRw(xHmiToLocal, &i_pstVisuCommData->data_RW);
-#endif
+	KS_OLA_OnHmi(xHmiToLocal, i_pstStGlobalParam, i_pstVisuCommData);
 	if(xHmiToLocal)//人机数据写入到本地
 	{
 		if(i_pstVisuCommData->data_RW.byAxisId != 0)//轴id不等于0 才更新了@为0认为是读取的无效数据
@@ -3130,9 +3081,6 @@ void KS_SetData_485(
 
 	/**************************************读写变量处理***********************************************************************************************/
 
-#if KS_USE_OFFSET_LIGHT_AUTO
-	uint8_t olaWasEnabled = g_byOLA_Enable; /* 记录本轮人机命令处理前的使能状态 */
-#endif
 	iLenth = sizeof(i_pstVisuCommData->data_RW_Bak);
 	if(memcmp(&i_pstVisuCommData->data_RW_Bak,&i_pstVisuCommData->data_RW,iLenth) != 0)//数据有变化了@人机写入到本地
 		KsUpdateDataRw(TRUE,i_pstStGlobalParam,i_pstVisuCommData);
@@ -3295,9 +3243,6 @@ void KS_SetData_485(
 		i_pstVisuCommData->dynaData_WO_Ex.wConfCk = wConfCkTmp;
 		i_pstVisuCommData->dynaData_WO_Ex.wConfQn = wConfQnTmp;
 	}
-#endif
-#if KS_USE_OFFSET_LIGHT_AUTO
-	i_pstVisuCommData->dynaData_WO_Ex.byOLA_Status = KsOlaStatus(olaWasEnabled);
 #endif
 #if BSP_CPU_H5/*@AI 2026.11.07.142710//xi.hy.AI//守卫补包(原裸写F4编译不过): 以下光纤只写区填充仅H5 */
 	/*@AI 2026.11.20.110000//UR42状态/命令字拼装迁业务模块(用户规则:modbus485只抄送), 位含义见RefreshSts */

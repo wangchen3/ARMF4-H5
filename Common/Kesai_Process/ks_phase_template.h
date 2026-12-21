@@ -45,16 +45,6 @@ typedef struct
 
 extern KsPhaseTemplate g_stKsPhaseTemplate;
 
-/* DWT milliseconds. A new geometry clears both fit readings. */
-typedef struct
-{
-    float BuildMs;
-    float FirstFitMs;   /* First valid pair for this template. */
-    float FollowMs;     /* Most recent subsequent valid pair. */
-} KsPhaseTiming;
-
-extern volatile KsPhaseTiming g_stKsPhaseTiming;
-
 /* 标记几何改变时重建；位置信息与实测波形的极性由误差链处理。 */
 void KS_PhaseTemplatePrepare(KsPhaseTemplateDirection direction, int16_t width_mm, int16_t height_mm);
 
@@ -64,9 +54,6 @@ typedef struct
     float Trailing50;
     float Delta;                 /* 相对粗对齐的相位修正，正值沿采样方向 */
     float NormalizedRmse;        /* 匹配窗口 RMSE / 拟合幅值 */
-    float FitOriginPoint;        /* 最终模板 x=0 的位置，沿匹配方向计数 */
-    float FitBaselineADC;        /* 最优候选的基线，波门 ADC 坐标 */
-    float FitAmplitudeADC;       /* 模板从0到1的有符号增量，反极性为负 */
     uint8_t AtLimit;
     uint8_t Valid;
 } KsPhaseMatch;
@@ -78,7 +65,6 @@ KsPhaseMatch KS_PhaseTemplateMatch(const uint16_t *samples, int count, float pit
 typedef struct
 {
     uint32_t Sequence;
-    uint32_t MatchCycles;         /* DWT 旁路耗时；计数器未启用时为 0 */
     int16_t OldError;            /* 与旧路径比较，平均和飞点处理前，单位 0.01 mm */
     int16_t NewError;
 #if KS_PHASE_FUSION_ENABLE
@@ -134,7 +120,6 @@ typedef struct
     float RefSilk, RadiusSilk;
     float LocalJump, Center, Weight;
     float InputError, OutputError, Correction;
-    uint32_t FusionCycles;
     uint8_t ValidCount, Ready, Valid, Paused; /* Ready 为历史已满，Valid 为本圈有值 */
 } KsPhaseFusionDebug;
 

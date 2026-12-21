@@ -269,8 +269,10 @@ typedef struct tagDynaData_WO_485_Ex
 	uint16_t 	wConfPack;	//(通道0151)融合置信度F×100: 高8=纵向F|低8=横向F(丢失圈保持上次值)
 	uint16_t 	wConfCk;	//(通道0152)CK子分C×100: 高8=纵向|低8=横向(流无效当圈分量为0)
 	uint16_t 	wConfQn;	//(通道0153)Qn子分(0~100): 高8=纵向|低8=横向(流无效当圈分量为0, 丢失圈保持上次值)
-	uint16_t 	byOLA_Status;	//(通道0154)自调运行状态，ARM回显 0待机 1/2整圈/弱标调整中 3/4整圈/弱标成功 5失败 6人工中止 7两路跳过
-	uint16_t aRsv_HignComm[86];//预留
+	uint16_t 	byOLA_Status;	//(通道0154)自调运行状态，ARM回显 0待机 1/2整圈/弱标调整中 3/4整圈/弱标成功 5失败 6人工中止 7两路跳过 8移门退出
+	uint16_t wOLA_Error_T1; // (0155) KS_OLA_Error
+    uint16_t wOLA_Error_T2; // (0156) KS_OLA_Error
+    uint16_t aRsv_HignComm[84];//预留
 	//2026.12.14.205406 byOLA_Status|87->86
 	//2026.12.07.154000 置信度显示三字 wConfPack/wConfCk/wConfQn|90->87
 	//2026.11.18.171900 wHwId_FiberMove|91->90
@@ -566,7 +568,7 @@ typedef struct tagData_RW
 	 *控制只写区wConfPack/wConfCk/wConfQn显示(及环网5#包iConfpackVH)与s50/τ参数写入门控 */
 	uint16_t	wConfErrEn;	//(3194)置信度显示使能开关(0=关显0|非0=开送显+允许改s50/τ)
 	uint16_t	byOLA_Enable;	//(3195)偏移光源自调使能 0关闭，1开启
-	uint16_t	byOLA_Command;	//(3196)一次性命令 0空闲，1整圈自调，2弱色标增强，3中止，ARM接收后回写0
+	uint16_t	byOLA_Command;	//(3196)一次性命令 0空闲，1整圈自调，2确认后增强，3中止，4人工移门退出，ARM接收后回写0
 	uint16_t	awRsv_RdWr[44];	//先预留着-双向区域
 	//2026.12.08 置信度显示使能开关 wConfErrEn|47->46
 	//2026.12.07.175000 放大倍数两字 wAmplificationFactor_T1/T2|49->47

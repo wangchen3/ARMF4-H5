@@ -13,7 +13,6 @@
 #include "KS_FB_VISU.h"
 #include "ks_somefunc.h"
 #include "ks_phase_template.h"
-#include "ks_dwt_time.h"
 
 KsPhaseShadow g_stKsPhaseShadow;
 
@@ -100,27 +99,10 @@ static KsPhaseShadow phase_shadow_result(const StCalcParam_In *input, const StCa
 		return shadow;
 	}
 
-#ifdef KS_DWT_CYCCNT
-	const int timing = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
-	const uint32_t fitStart = timing ? KS_DWT_CYCCNT : 0;
-#endif
 	shadow.First = phase_match_signal(input, output, first_gate, first_channel);
 	shadow.Second = phase_match_signal(input, output, second_gate, second_channel);
-#ifdef KS_DWT_CYCCNT
-	const uint32_t fitCycles = timing ? KS_DWT_CYCCNT - fitStart : 0;
-#endif
 	if (shadow.First.Valid && shadow.Second.Valid)
 	{
-#ifdef KS_DWT_CYCCNT
-		if (fitCycles)
-		{
-			const float ms = fitCycles * 1000.0f / SystemCoreClock;
-			if (g_stKsPhaseTiming.FirstFitMs == 0.0f)
-				g_stKsPhaseTiming.FirstFitMs = ms;
-			else
-				g_stKsPhaseTiming.FollowMs = ms;
-		}
-#endif
 		const float first = phase_position(&shadow.First, input->i_iMarkTypId);
 		const float second = phase_position(&shadow.Second, input->i_iMarkTypId);
 		float error = (first - second) * input->i_rSysPrecision * 100.0f;
@@ -1385,15 +1367,7 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 	/* 旁路只读本圈数据。旧误差缓冲、丢标状态和主站输出均由原链路生成。 */
 	if (!KS_PHASE_ENABLED(pstStCalcParam_In->Flag_Ctl.dwFlag))
 		return 1;
-#if defined(__arm__) || defined(__thumb__) || defined(__ARMCC_VERSION)
-	const int dwt_on = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
-	const uint32_t start = dwt_on ? KS_DWT_CYCCNT : 0;
-#endif
-	KsPhaseShadow shadow = phase_shadow_result(pstStCalcParam_In, pstStCalcParam_Out);
-#if defined(__arm__) || defined(__thumb__) || defined(__ARMCC_VERSION)
-	shadow.MatchCycles = dwt_on ? KS_DWT_CYCCNT - start : 0;
-#endif
-	g_stKsPhaseShadow = shadow;
+	g_stKsPhaseShadow = phase_shadow_result(pstStCalcParam_In, pstStCalcParam_Out);
 
 	return 1;
 }

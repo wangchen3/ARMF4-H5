@@ -2,9 +2,6 @@
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
-#if defined(__arm__) || defined(__thumb__) || defined(__ARMCC_VERSION)
-#include "ks_dwt_time.h"
-#endif
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -25,7 +22,6 @@ typedef struct
 } KsPhaseKernelIntegral;
 
 KsPhaseTemplate g_stKsPhaseTemplate;
-volatile KsPhaseTiming g_stKsPhaseTiming;
 
 static KsPhaseKernelIntegral kernel[KS_PHASE_KERNEL_INTERVALS + 1];
 
@@ -85,11 +81,6 @@ void KS_PhaseTemplatePrepare(KsPhaseTemplateDirection direction, int16_t width_m
         return;
     }
 
-    g_stKsPhaseTiming = (KsPhaseTiming){0};
-#ifdef KS_DWT_CYCCNT
-    const int timing = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
-    const uint32_t start = timing ? KS_DWT_CYCCNT : 0;
-#endif
     shape->Count = 0;
     shape->Direction = direction;
     shape->WidthMm = width_mm;
@@ -151,17 +142,13 @@ void KS_PhaseTemplatePrepare(KsPhaseTemplateDirection direction, int16_t width_m
     }
     shape->StepMm = step_mm;
     shape->Count = (uint16_t)(intervals + 1);
-#ifdef KS_DWT_CYCCNT
-    if (timing)
-        g_stKsPhaseTiming.BuildMs = (KS_DWT_CYCCNT - start) * 1000.0f / SystemCoreClock;
-#endif
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
 #endif
 
-/* 粗细搜索保留 ±6 点范围与 0.25 点分辨率。匹配核单独优化，便于 Debug 版上板计时。 */
+/* 粗细搜索保留 ±6 点范围与 0.25 点分辨率。匹配核单独优化。 */
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
 #pragma GCC optimize ("O2")
@@ -267,8 +254,6 @@ typedef struct
     int QuarterShift;
     float Loss;
     float Rmse;
-    float Base;
-    float Amp;
 } KsPhaseCandidate;
 
 static KsPhaseCandidate fit_phase(int quarter_shift, int n, float inv_scale, int rounds)
@@ -276,7 +261,7 @@ static KsPhaseCandidate fit_phase(int quarter_shift, int n, float inv_scale, int
     const uint16_t *const shape = fit_template + KS_PHASE_QUARTER_LIMIT - quarter_shift;
     float amp = 0.0f;
     float base = 0.0f;
-    KsPhaseCandidate result = {quarter_shift, INFINITY, INFINITY, 0, 0};
+    KsPhaseCandidate result = {quarter_shift, INFINITY, INFINITY};
     for (int round = 0; round < rounds; ++round)
     {
         float sw = 0.0f, sr = 0.0f, srr = 0.0f, sy = 0.0f, sry = 0.0f;
@@ -322,8 +307,6 @@ static KsPhaseCandidate fit_phase(int quarter_shift, int n, float inv_scale, int
     if (rounds > 1)
     {
         result.Rmse = sqrtf(squared / n) / amp;
-        result.Base = base;
-        result.Amp = amp;
     }
     return result;
 }
@@ -388,7 +371,7 @@ KsPhaseMatch KS_PhaseTemplateMatch(const uint16_t *samples, int count, float pit
     }
 
     const float inv_scale = 10.0f / max_adc;
-    KsPhaseCandidate best[3] = {{0, INFINITY, INFINITY, 0, 0}, {0, INFINITY, INFINITY, 0, 0}, {0, INFINITY, INFINITY, 0, 0}};
+    KsPhaseCandidate best[3] = {{0, INFINITY, INFINITY}, {0, INFINITY, INFINITY}, {0, INFINITY, INFINITY}};
     for (int d = -KS_PHASE_QUARTER_LIMIT; d <= KS_PHASE_QUARTER_LIMIT; d += 4)
     {
         rank_phase(best, fit_phase(d, n, inv_scale, 1));
@@ -402,7 +385,7 @@ KsPhaseMatch KS_PhaseTemplateMatch(const uint16_t *samples, int count, float pit
         }
     }
 
-    KsPhaseCandidate winner = {0, INFINITY, INFINITY, 0, 0};
+    KsPhaseCandidate winner = {0, INFINITY, INFINITY};
     for (int i = 0; i < 3 && isfinite(best[i].Loss); ++i)
     {
         const KsPhaseCandidate fitted = fit_phase(best[i].QuarterShift, n, inv_scale, 4);
@@ -423,9 +406,6 @@ KsPhaseMatch KS_PhaseTemplateMatch(const uint16_t *samples, int count, float pit
     result.Trailing50 = reverse ? count - 1 - leading : trailing;
     result.Delta = reverse ? -delta : delta;
     result.NormalizedRmse = winner.Rmse;
-    result.FitOriginPoint = align + delta;
-    result.FitBaselineADC = base_adc + sign * winner.Base;
-    result.FitAmplitudeADC = sign * winner.Amp;
     result.AtLimit = winner.QuarterShift == -KS_PHASE_QUARTER_LIMIT || winner.QuarterShift == KS_PHASE_QUARTER_LIMIT;
     /* 弱色标缺另一侧边沿时仍可配准；只要求用于定位的直边落在有效波门内。 */
     result.Valid = !result.AtLimit && leading >= 0.0f && leading <= count - 1;
@@ -552,10 +532,6 @@ static void fusion_apply(KsPhaseFusionDebug *d)
 float KS_PhaseFusionProcess(const KsFusionParam *param, const KsFusionKey *key,
                             float errorSilk, uint8_t paused)
 {
-#ifdef KS_DWT_CYCCNT
-    const int timing = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
-    const uint32_t start = timing ? KS_DWT_CYCCNT : 0;
-#endif
     if (paused || memcmp(&fusionHistory.key, key, sizeof(*key)) != 0)
     {
         fusionHistory.key = *key;
@@ -578,9 +554,6 @@ float KS_PhaseFusionProcess(const KsFusionParam *param, const KsFusionKey *key,
     }
     d.ValidCount = fusionHistory.count;
     d.Ready = fusionHistory.count == KS_FUSION_HISTORY_SIZE;
-#ifdef KS_DWT_CYCCNT
-    if (timing) d.FusionCycles = KS_DWT_CYCCNT - start;
-#endif
     g_stKsPhaseFusion = d;
     return d.OutputError;
 }

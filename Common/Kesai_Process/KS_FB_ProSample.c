@@ -22,29 +22,6 @@
 StCalcParam_In stStCalcParam_In;
 //计算误差输出明细
 StCalcParam_Out stStCalcParam_Out;
-#if KS_USE_OFFSET_LIGHT_AUTO
-extern uint32_t App_OLA_Tick(void);
-
-/* 使用本圈误差链选中的波门。丢标时只要完成了特征计算，也要把弱信号送给自调。
- * 此处原始点已完成双极性转换，仍未滤波，仅用于检查饱和与门内形状。 */
-static void KsOlaFeedRegistration(const StGlobalParam *p, const uint16_t *t1,
-                                  const uint16_t *t2, uint8_t gate1, uint8_t gate2)
-{
-    static uint32_t sequence;
-    int n=p->iGateWidthFinePt_Act;
-    KS_OLA_FineInput frame={
-        .now=App_OLA_Tick(), .sequence=++sequence, .samples={t1,t2},
-        .length=(n>0 && (unsigned)n<=sizeof p->auiFSDataT1/sizeof(uint16_t)) ? n : 0,
-        .gate={gate1,gate2}
-    };
-    for (int ch=0; ch<2; ++ch) {
-        const StSignalParsingGroupDetail *detail=&stStCalcParam_Out.astStSignalParsingGroupDetail[frame.gate[ch]];
-        frame.baseline[ch]=detail->alrBase[ch];
-        frame.amplitude[ch]=detail->alrSignalEffectiveScope[ch];
-    }
-    KS_OLA_InputFine(&frame);
-}
-#endif
 
 //飞点剔除输入明细
 StPickOutFakePointIn stStPickOutFakePointIn;
@@ -56,10 +33,6 @@ StPickOutFakePointIn stStPickOutFakePointIn;
 //    return 3.0 - current_width;
 //}
 
-#if defined(STM32F412Zx) && defined(__GNUC__) && !defined(__clang__)
-/* F4 应用区为 128 KiB，精采样调度函数按尺寸优化。 */
-__attribute__((optimize("Os")))
-#endif
 void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	uint16_t* i_puiFineData1,										//精采样数据起始地址T1
 	uint16_t* i_puiFineData2,										//精采样数据起始地址T2
@@ -412,10 +385,9 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 				o_alrBase_Fs[0] = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrBase[0]/256;
 				o_alrBase_Fs[1] = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrBase[1]/256;
 			}
-#if KS_USE_OFFSET_LIGHT_AUTO
-            if (g_byOLA_Enable && i_iFineSampleFlag==1 && iCalcResult>0)
-                KsOlaFeedRegistration(i_pstStGlobalParam,i_puiFineData1,i_puiFineData2,index_t1,index_t2);
-#endif
+            KS_OLA_OnRegistration(i_pstStGlobalParam, &stStCalcParam_Out,
+                                  i_puiFineData1, i_puiFineData2, index_t1, index_t2,
+                                  i_iFineSampleFlag, iCalcResult);
 			i_pstStGlobalParam->aiVerror_Gate[0]= stStCalcParam_Out.aiVerror_Gate[0];
 			i_pstStGlobalParam->aiVerror_Gate[1]= stStCalcParam_Out.aiVerror_Gate[1];
 			i_pstStGlobalParam->aiHerror_Gate[0]= stStCalcParam_Out.aiHerror_Gate[0];
@@ -501,11 +473,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 				.Bipolar = byInclNegative10vSignal,
 				.Device = i_byType_Device
 			};
-			uint8_t paused = i_xFlag_SingleMode;
-#if KS_USE_OFFSET_LIGHT_AUTO
-			paused = paused || g_stOLA_Debug[0].active || g_stOLA_Debug[1].active;
-#endif
-			phaseErrorSilk = KS_PhaseFusionProcess(KS_PhaseFusionParams(), &key, phaseErrorSilk, paused);
+			phaseErrorSilk = KS_PhaseFusionProcess(KS_PhaseFusionParams(), &key, phaseErrorSilk, KS_OLA_PauseFusion(i_xFlag_SingleMode));
 #endif
 			i_pstStParam_PDU_Up->iErr_V_Raw_1 = (int16_t)phaseErrorSilk;
 		}

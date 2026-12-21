@@ -1,7 +1,7 @@
 # CubeIDE Debugger Console
 # 1. 上电首次建模前，在 ks_phase_template.c 的 shape->Count 赋值行设断点。
-#    命中后，在 app.c 的 KS_TIME_TEST_STOP() 设一次性断点并运行到这里。
-#    仅看当前圈时，也可以直接停在 KS_TIME_TEST_STOP()，文件不会标为建模圈。
+#    命中后，在 app.c 的精采样分支中停在 KS_FB_ProSample() 调用返回后。
+#    仅看当前圈时，也可以直接在该调用返回后暂停，文件不会标为建模圈。
 # 2. GDB 用 cd 切到一个已建立的空快照目录。运行 source <此脚本的完整路径>。
 #    例如 source C:/Users/17280/Desktop/OUNUO_New/dump_data/dump_arm_phase.gdb
 #    脚本保留暂停状态。完成后在调试台按需恢复运行。
@@ -11,14 +11,12 @@
 #    round_t?.bin 为动态选择的 RGB 通道最近一次 4000 点粗采样，原始 uint8。
 #    粗采样独立刷新，RoundTurn 与 FineTurn 分别计数。
 
-# 在写文件前确认当前 ELF 包含 ARM 最优拟合参数。调试 ELF 须与板上固件一致。
-set $phase_fit_size = sizeof(g_stKsPhaseShadow.First.FitBaselineADC)
 set $phase_gate_points = stStCalcParam_In.i_iEachGatePointsNr
 set $phase_gates = 1 + (stStCalcParam_In.i_xFlag_Gate_double != 0)
 set $phase_fine_points = stStGlobalParam.iGateWidthFinePt_Act
 set $phase_template_points = g_stKsPhaseTemplate.Count
 if iFineSampleFlag != 1 || (stStCalcParam_In.Flag_Ctl.dwFlag & 0x10000) == 0 || byFlag_SingleMode != 0
-  echo Stop in App_Run at KS_TIME_TEST_STOP() after a phase-enabled fine sample.\n
+  echo Stop in App_Run after KS_FB_ProSample() returns for a phase-enabled fine sample.\n
 else
   if $phase_template_points < 2 || $phase_template_points > 2049 || $phase_gate_points < 1 || $phase_gate_points > 3000 || $phase_fine_points != $phase_gate_points * $phase_gates
     echo Invalid template or gate length. No snapshot was written.\n
@@ -71,9 +69,6 @@ else
     printf "Arrange=%u\nFollowOther=%u\nMatchValid=%u\n", stStCalcParam_In.i_iMarkArrangeId, g_stKsPhaseShadow.FollowOther, g_stKsPhaseShadow.Valid
     printf "Valid1=%u\nLeading1=%.9g\nTrailing1=%.9g\nDelta1=%.9g\n", g_stKsPhaseShadow.First.Valid, g_stKsPhaseShadow.First.Leading50, g_stKsPhaseShadow.First.Trailing50, g_stKsPhaseShadow.First.Delta
     printf "Valid2=%u\nLeading2=%.9g\nTrailing2=%.9g\nDelta2=%.9g\n", g_stKsPhaseShadow.Second.Valid, g_stKsPhaseShadow.Second.Leading50, g_stKsPhaseShadow.Second.Trailing50, g_stKsPhaseShadow.Second.Delta
-    printf "FitOrigin1=%.9g\nFitBase1=%.9g\nFitAmp1=%.9g\n", g_stKsPhaseShadow.First.FitOriginPoint, g_stKsPhaseShadow.First.FitBaselineADC, g_stKsPhaseShadow.First.FitAmplitudeADC
-    printf "FitOrigin2=%.9g\nFitBase2=%.9g\nFitAmp2=%.9g\n", g_stKsPhaseShadow.Second.FitOriginPoint, g_stKsPhaseShadow.Second.FitBaselineADC, g_stKsPhaseShadow.Second.FitAmplitudeADC
-    printf "ArmFitExport=1\n"
     set logging enabled off
     echo ARM waveform snapshot complete.\n
   end

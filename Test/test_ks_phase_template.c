@@ -110,11 +110,6 @@ static void check_phase(KsPhaseTemplateDirection direction, int negative, int cl
     assert(fit.Valid && !fit.AtLimit && fabs(fit.Delta) > 0.25f);
     assert(fabs((use_last ? fit.Trailing50 : fit.Leading50) - crossing) < 0.35f);
     assert(fit.NormalizedRmse < 0.015f);
-    /* 现场导出的值应能直接画回原 ADC 坐标，包括反极性和反向扫描。 */
-    assert(fabsf(fit.FitBaselineADC - 12000.0f) < 100.0f);
-    assert(fabsf(fit.FitAmplitudeADC - (negative ? -5700.0f : 5700.0f)) < 150.0f);
-    const float expected_origin = use_last ? COUNT - 1 - align - shape->WidthMm / pitch : align;
-    assert(fabsf(fit.FitOriginPoint - expected_origin) < 0.35f);
     if (clip_other_edge)
     {
         assert(use_last ? fit.Leading50 < 0.0f : fit.Trailing50 > COUNT - 1);

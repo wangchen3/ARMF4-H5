@@ -3,7 +3,7 @@ function data = read_arm_phase_dump(snapshotDir, showPlot)
 %   read_arm_phase_dump                     读取本脚本同目录的快照
 %   data = read_arm_phase_dump("快照目录")    查看图形并返回数据
 %   data = read_arm_phase_dump("快照目录", false) 只解包
-%   在 CubeIDE 停在建模圈的 app.c KS_TIME_TEST_STOP() 后执行同目录的
+%   在 CubeIDE 停在建模圈的 app.c KS_FB_ProSample() 调用返回后执行同目录的
 %   dump_arm_phase.gdb。用法和各文件含义见脚本开头。
 %   亦可读取旧命令导出的 template.bin / build_turn_T1.bin / build_turn_T2.bin。
 
@@ -108,22 +108,7 @@ if hasMeta
             meta.RoundTurn, rgbName(meta.RoundRGB1), rgbName(meta.RoundRGB2));
     end
 end
-% 旧快照只显示实测波形和已有的交点。
-data.Fit = cell(gates, 2);
-hasArmFit = hasMeta && isfield(meta,'ArmFitExport') && meta.ArmFitExport == 1;
-if hasArmFit
-    for gate = 1:gates
-        for ch = 1:2
-            match = matchIndex(meta, gate, ch);
-            if match && meta.(sprintf('Valid%d', match))
-                data.Fit{gate, ch} = displayArmFit(data, match);
-            end
-        end
-    end
-end
-if hasMeta && ~hasArmFit
-    fprintf('此快照缺少 ARM 最终拟合参数，显示实测波形和已记录的交点。\n');
-end
+
 if showPlot
     drawSnapshot(data, gates, hasMeta);
 end
@@ -210,11 +195,6 @@ for gate = 1:gates
         plot(ax, data.FineX, data.FineFiltered(:, ch, gate), ...
             'Color', [0 0.35 0.72], 'DisplayName', 'ARM 滤波后');
         if hasMeta
-            fit = data.Fit{gate, ch};
-            if ~isempty(fit)
-                plot(ax, data.FineX, fit.WaveADC, '--', 'Color', [0.85 0.25 0.05], ...
-                    'LineWidth', 1.6, 'DisplayName', 'ARM 现场拟合模板');
-            end
             mi = matchIndex(meta,gate,ch);
             if mi && meta.(sprintf('Valid%d',mi))
                 xline(ax, meta.(sprintf('Leading%d',mi))*meta.FineStepMm, ':', '前沿 50%', 'HandleVisibility','off');
@@ -253,27 +233,6 @@ else
     end
     match = ch;
 end
-end
-
-function fit = displayArmFit(data, match)
-% 只用 ARM 最佳候选的参数生成显示坐标。没有读取实测波形参与求解。
-m = data.Meta;
-fit.Leading50 = m.(sprintf('Leading%d',match));
-fit.Trailing50 = m.(sprintf('Trailing%d',match));
-fit.Delta = m.(sprintf('Delta%d',match));
-fit.OriginPoint = m.(sprintf('FitOrigin%d',match));
-fit.BaselineADC = m.(sprintf('FitBase%d',match));
-fit.AmplitudeADC = m.(sprintf('FitAmp%d',match));
-point = (0:m.GatePoints-1)';
-shape = data.Template.U16;
-if m.TemplateDirection == 2
-    point = m.GatePoints-1-point;
-    shape = flipud(shape);
-end
-u = (point-fit.OriginPoint)*m.FineStepMm;
-depth = round(interp1(data.Template.X,shape,u,'linear',0));
-depth(u<=data.Template.X(1) | u>=data.Template.X(end)) = 0;
-fit.WaveADC = fit.BaselineADC + fit.AmplitudeADC*(depth/65535);
 end
 
 function name = rgbName(code)

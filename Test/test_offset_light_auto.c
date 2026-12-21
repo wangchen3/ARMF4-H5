@@ -44,8 +44,9 @@ static void process(int notify)
         ++actions[i];
         if (D(i).mode==OLA_COARSE) {
             int delta=D(i).deltaMv;
-            assert(delta>=-300 && delta<=300);
-            if (delta>100 || delta<-100) {
+            if (D(i).restoring) assert(delta>=-100 && delta<=100);
+            assert(delta>=-350 && delta<=350);
+            if (delta>120 || delta<-120) {
                 assert(!D(i).restoring);
                 if (out.action[i]==OLA_LIGHT) {
                     assert(delta<0 && D(i).clipLow && D(i).clipHigh);
@@ -206,11 +207,11 @@ static void coarseSpeedTest(void)
     assert(KS_OLA_NeedsRoundBaseline());
     roundPair(0,0,255,255,4000);
     assert(actions[0]==1 && actions[1]==1);
-    assert(D(0).deltaMv==300 && D(1).deltaMv==-300);
+    assert(D(0).deltaMv==350 && D(1).deltaMv==-350);
     roundPair(0,0,255,255,4000); /* 写入后的混合圈无效 */
     assert(actions[0]==1 && actions[1]==1);
     roundPair(20,160,192,52,4000); /* 偏差大一圈，小偏差两圈 */
-    assert(actions[0]==2 && D(0).deltaMv==100);
+    assert(actions[0]==2 && D(0).deltaMv==120);
     assert(actions[1]==1 && D(1).stableCount==1);
     roundPair(65,205,192,52,4000);
     assert(actions[1]==2 && D(1).deltaMv==-10);
@@ -223,7 +224,7 @@ static void coarseSpeedTest(void)
 
     setup();start(OLA_COARSE);
     roundPair(0,12,255,245,800); /* 仅局部露出也禁止大步搜索 */
-    assert(D(0).deltaMv==100 && D(1).deltaMv==-100);
+    assert(D(0).deltaMv==120 && D(1).deltaMv==-120);
     g_byOLA_Enable=0;
     assert(!KS_OLA_NeedsRoundBaseline());
     process(1);
@@ -254,7 +255,7 @@ static void saturatedLightTest(void)
         }
         roundPair(b[0],p[0],b[1],p[1],4000);
         for (int i=0;i<2;i++) {
-            if (k==0) assert(D(i).deltaMv==-300 && D(i).action==OLA_LIGHT);
+            if (k==0) assert(D(i).deltaMv==-350 && D(i).action==OLA_LIGHT);
             if (k==10) assert(actions[i]==6 && D(i).clipLow && D(i).clipHigh);
             assert(D(i).error==OLA_OK);
         }
@@ -270,7 +271,7 @@ static void saturatedLightTest(void)
     assert(actions[0]==6 && D(1).state==OLA_DONE && !actions[1]);
     for (int k=0;k<120 && out.owned;k++) {
         roundPair(20,255,175,35,800);
-        if (k==1) assert(D(0).deltaMv==-100 && D(0).action==OLA_LIGHT);
+        if (k==1) assert(D(0).deltaMv==-120 && D(0).action==OLA_LIGHT);
         if (D(0).restoring) assert(D(0).error==OLA_NO_RESPONSE && actions[0]>=11);
     }
     assert(D(0).error==OLA_NO_RESPONSE && D(0).restored && !out.owned);
@@ -369,7 +370,7 @@ static void coarseTest(void)
     setup();start(OLA_COARSE);
     for(int k=0;k<65 && out.owned;k++) {
         roundPair(90,150,180,40,800);
-        assert(D(0).deltaMv>=-100 && D(0).deltaMv<=100);
+        assert(D(0).deltaMv>=-120 && D(0).deltaMv<=120);
     }
     assert(D(0).error==OLA_NO_RESPONSE && D(0).restored);
     assert(control.light[0]==1.5f && !actions[1]);
@@ -528,8 +529,48 @@ static void sweep(void)
     }
     puts("2000 dual-channel linear simulations passed");
 }
+static void gateEditTest(void)
+{
+    /* 已写入的粗调参数保留，延迟到达的回执不能恢复任务。 */
+    setup();start(OLA_COARSE);
+    roundPair(0,0,255,255,800);
+    float saved=control.offset[0];
+    assert(D(0).steps && D(1).steps);
+    start(OLA_GATE_EDIT);
+    assert(!out.owned && D(0).state==OLA_GATE_EDITED && D(1).state==OLA_GATE_EDITED);
+    KS_OLA_DacEvent old={control.now,0,OLA_OFFSET,1,0};
+    KS_OLA_DacNotify(&old);
+    for (int i=0;i<8;i++) roundPair(0,0,255,255,800);
+    assert(actions[0]==1 && actions[1]==1 && control.offset[0]==saved);
+    /* 弱标试调前退出，必须有新的确认命令才能启动。 */
+    setup();start(OLA_FINE);
+    mark(0,20000,21800);mark(1,20000,21800);
+    for(int k=0;k<3;++k){++seq;control.now+=5;frame(256);process(1);}
+    process(1);
+    assert(D(0).state==OLA_APPLY && D(0).deltaMv==15);
+    start(OLA_GATE_EDIT);
+    for(int k=0;k<6;++k){++seq;control.now+=5;frame(256);process(1);}
+    assert(!out.owned && !actions[0] && !actions[1] && D(1).state==OLA_GATE_EDITED);
+    start(OLA_FINE);
+    assert(out.owned && D(0).state==OLA_SAMPLE && !D(0).modelMask && !D(1).steps);
+    control.selection[0].width++;
+    process(1);
+    assert(!out.owned && D(0).state==OLA_GATE_EDITED && D(1).state==OLA_GATE_EDITED);
+    /* 一个异常帧不能终止增强，恢复后独立累计稳定帧。 */
+    setup();start(OLA_FINE);
+    mark(0,20000,21800);mark(1,20000,21800);
+    for(int i=0;i<6;++i) fine[0][128+i]=21800;
+    ++seq;control.now+=5;frame(256);process(1);
+    assert(D(0).active && !D(0).stableCount);
+    mark(0,20000,21800);
+    fine[0][128+19]=fine[0][128+20]=21800;
+    ++seq;control.now+=5;frame(256);process(1);
+    assert(D(0).active && D(0).stableCount==1 && D(0).width>0);
+}
+
 int main(void)
 {
+    gateEditTest();
     setvbuf(stdout,NULL,_IONBF,0);
     simulate(6554,58982,6554,58982,0);
     assert(!actions[0] && !actions[1]);
@@ -574,7 +615,7 @@ int main(void)
     KS_OLA_InputRound(&r);
     mark(0,0,0);mark(1,10000,40000);
     for (int i=0;i<12;i++) fine[1][i]=0;
-    frame(256);process(1);
+    for (int k=0;k<3;++k) {++seq;frame(256);process(1);}
     assert(D(0).error==OLA_NEED_COARSE && D(1).error==OLA_BAD_GATE);
     setup();start(OLA_FINE);
     mark(0,8000,9800);mark(1,8000,9800);
@@ -603,7 +644,7 @@ int main(void)
     setup();start(OLA_FINE);control.offset[0]+=0.01f;process(1);
     assert(out.owned && D(0).error==OLA_MANUAL && D(1).active);
     control.selection[1].start++;process(1);
-    assert(!out.owned && D(1).error==OLA_SELECTION_CHANGED);
+    assert(!out.owned && D(1).state==OLA_GATE_EDITED);
     setup();control.selection[0].gateCount=0;start(OLA_FINE);
     assert(D(0).error==OLA_BAD_GATE && D(1).active);
     frame(120);process(1);assert(D(1).error==OLA_BAD_GATE);

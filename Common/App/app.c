@@ -33,7 +33,6 @@
 //include必须无条件保留——宏定义在头文件内,若此处也加#if会把宏锁死在未定义(恒0),启用失效)
 //|全自动套印封编译宏(为置信度腾F4 FLASH) 2026.12.07
 #include "markDetection.h"
-#include "ks_dwt_time.h"/*DWT耗时测量: 误差检测链路(精采样标志=1→误差产出)@纯头文件无需改工程|自F4&H5_using合并 2026.12.8*/
 #if BSP_CPU_H5
 #include "usart3_comm.h"/*@AI 2026.11.04.095820//xi.hy.AI//串口3(USART3)同步:UR42光纤行走485主站模块(moonboxpro平移,H5专属) */
 #include "adc.h"/*@AI ADC1采样(仅H5): PC2/IN12(pt100)电压采样, 接口KS_Adc1Poll|liu.yt.AI/2026.12.7.150828(moonboxpro_H5平移)|自F4&H5_using合并 2026.12.8 */
@@ -57,17 +56,6 @@ static volatile uint32_t g_dwRemainTime_OffsetCtl;
 static volatile BYTE g_xAdc1SampleTick = 0;/* @AI ADC1采样10ms节拍标志(仅H5): App_OnTick10ms(TIM3中断)
 											每10ms置1, 主循环消费清0后执行ADC采样链; volatile跨流(TIM3写主循环读写)|自F4&H5_using合并 2026.12.8 */
 #endif
-
-/* ==================== DWT耗时测量全局变量(加到Live Expressions观察) ==================== */
-/*@测量区间: 精采样标志位==1起始→KS_FB_ProSample返回(误差已产出)终止|见ks_dwt_time.h@2026.12.8|自F4&H5_using合并 2026.12.8 */
-volatile uint32_t g_uiCalcErr_StartCyc = 0;//起点CYCCNT快照|调试用
-volatile uint32_t g_uiCalcErr_Cyc = 0;//最近一次耗时|DWT周期数(cycles/100=ms@100MHz可手算对拍)
-volatile float g_rCalcErr_ms = 0;//最近一次耗时ms|主观察变量
-volatile float g_rCalcErr_MaxMs = 0;//历史最大耗时ms
-volatile float g_rCalcErr_MinMs = 0;//历史最小耗时ms|首次测量后有效
-volatile uint32_t g_uiCalcErr_Count = 0;//累计测量次数(配合判断live watch是否在刷新)
-volatile uint8_t g_byCalcErr_DwtInited = 0;//DWT初始化完成标志
-volatile uint8_t g_byCalcErr_DwtFail = 0;//DWT自检失败标志|1=CYCCNT不走字, 测量值不可信
 
 /* ==================== 原main.c业务全局对象 ==================== */
 
@@ -113,67 +101,6 @@ StVersion KS_ArmVerStr2RingNetVerStr()
 	return stRingNetVersion;
 }
 
-
-#if KS_USE_OFFSET_LIGHT_AUTO
-/* 仅在主循环调用。旧自调执行期间 bit4/9 任一置位均优先让出控制权。 */
-uint32_t App_OLA_Tick(void) { return g_dwTimeCount_10ms; }
-
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize ("Os")
-#endif
-static uint8_t App_OLA_Process(uint8_t online)
-{
-    static uint8_t wasEnabled;
-    if (!g_byOLA_Enable && !wasEnabled && !g_byOLA_Command) return 0;
-    wasEnabled = g_byOLA_Enable;
-    StGlobalParam *p = &stStGlobalParam;
-    KS_OLA_ControlInput in = {0};
-    KS_OLA_ControlOutput out;
-    in.now = g_dwTimeCount_10ms;
-    in.online = online;
-    in.smallSignalMask = KS_SMALL_SIGNAL_MASK(p->dwFlag_Ctl);
-    in.legacyBusy = (p->uiSomeCtlBit_RW & ((1u<<4)|(1u<<9))) != 0;
-    in.offset[0] = p->rOffset_T1;
-    in.offset[1] = p->rOffset_T2;
-    in.light[0] = p->rSource_Light_T1;
-    in.light[1] = p->rSource_Light_T2;
-    for (int ch=0; ch<2; ++ch) {
-        KS_OLA_Selection *s = &in.selection[ch];
-        s->device = p->xFlag_SlaveUseCmm_Pro;
-        s->rgb = GET_CUR_CHANNEL_RGB(p->bySignalSelect, ch+1);
-        s->bipolar = (p->dwFlag_Ctl >> 9) & 1u;
-        s->width = p->iGateWidthFnPt;
-        s->total = p->iGateWidthFinePt_Act;
-        s->start = p->iGateSa;
-        s->gateCount = 1;
-        if (p->xFlag_Gate_Double) {
-            s->secondStart = p->iGateSaEx;
-            s->gateCount = 0;
-            if ((p->dwFlag_Sts & ((1u<<12)|(1u<<9))) &&
-                (p->byMarkArrangeModal==MARK_ARRANGE_VFOR || p->byMarkArrangeModal==MARK_ARRANGE_VREV)) {
-                s->gateCount = 2;
-                s->gate = p->byMarkArrangeModal==MARK_ARRANGE_VFOR ? 1-ch : ch;
-            }
-        }
-        /* 第二阶段只使用当前套色链算出的门内特征。V2 未接入，门内基线至少需 250 点。 */
-        if (USE_PROSAMPLE_V2 || p->byArcFineSampleType || s->total<=0 ||
-            ((p->dwFlag_Ctl & (1u<<1)) && s->width<250) ||
-            (unsigned)s->width > sizeof(((StSignalParsingGroupDetail *)0)->auiFSampData_Filtered[0])/sizeof(uint16_t) ||
-            (unsigned)s->total>sizeof p->auiFSDataT1 / sizeof p->auiFSDataT1[0]) s->gateCount=0;
-        s->reverse = ((p->dwFlag_Ctl >> ((s->gate ? 11 : 2)+ch)) & 1u) ^ !s->device;
-    }
-    KS_OLA_Process(&in,&out);
-    if (out.action[0]==OLA_OFFSET) p->rOffset_T1=out.volts[0];
-    if (out.action[0]==OLA_LIGHT)  p->rSource_Light_T1=out.volts[0];
-    if (out.action[1]==OLA_OFFSET) p->rOffset_T2=out.volts[1];
-    if (out.action[1]==OLA_LIGHT)  p->rSource_Light_T2=out.volts[1];
-    return out.owned;
-}
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options
-#endif
-#endif
 
 /*@AI 2026.10.10/10ms计时入口：只递增计数，保持原TIM3中断节拍 */
 void App_OnTick10ms(void)
@@ -325,9 +252,7 @@ void App_Run(void)
 #if BSP_CPU_H5
   KS_Usart3Modbus_Init();/*@AI 2026.11.04.095820//xi.hy.AI//串口3通讯初始化:4区镜像轮询+TIM4发送延时定时器(moonboxpro平移) */
 #endif
-#if KS_USE_OFFSET_LIGHT_AUTO
-  KS_OLA_Init();
-#endif
+  KS_OLA_BindClock(&g_dwTimeCount_10ms);
   KS_InitDefaultParam(&stStGlobalParam);//整机本地参数上电默认值
 //  StateMachine_Init(&stStGlobalParam);
   /* USER CODE END 2 */
@@ -404,10 +329,7 @@ void App_Run(void)
 			  xCalcBaseLine = TRUE;
 			  g_wCount_CaseBase = 0;//重新计时
 		  }
-#if KS_USE_OFFSET_LIGHT_AUTO
-          /* 粗调期间每圈复用原有 T1/T2 基线计算，保留常规刷新计时。 */
-          if (KS_OLA_NeedsRoundBaseline()) xCalcBaseLine = TRUE;
-#endif
+          KS_OLA_RequestBaseline(&xCalcBaseLine);
 //2026.1.16.134006
 			if(stStGlobalParam.xFlag_SlaveUseCmm_Pro)//PRO
 			{
@@ -534,9 +456,6 @@ void App_Run(void)
 
 		if(iFineSampleFlag==1)
 		{
-			//DWT耗时测量: 起点|精采样标志位==1这一拍起算@2026.12.8|自F4&H5_using合并 2026.12.8
-			KS_TIME_TEST_START();
-
 #if GET_NET_TIME
 			stStGlobalParam.udiNetTime_GetFineSample = KS_GetNetTime();//2026.12.5.131616+|自F4&H5_using合并 2026.12.8
 #endif
@@ -582,9 +501,6 @@ void App_Run(void)
 					//2026.5.27.104043//设备类型使用主站通讯值
 					stStGlobalParam.xFlag_SlaveUseCmm_Pro);
 			#endif
-
-			//DWT耗时测量: 终点|KS_FB_ProSample/V2返回=误差已产出@2026.12.8|自F4&H5_using合并 2026.12.8
-			KS_TIME_TEST_STOP();
 
 #if GET_NET_TIME
 	stStGlobalParam.udiNetTime_CalcErr = KS_GetNetTime();//2026.12.5.131616+|自F4&H5_using合并 2026.12.8
@@ -700,32 +616,11 @@ void App_Run(void)
 							aiError_H);
 			KSModbusHmiComm();//通讯
 
-#if KS_USE_OFFSET_LIGHT_AUTO
         }
-        /* 即使断链也执行停止检查。原控制器仅在 bit4=0 时允许新模块接管，
-         * 接管首拍仍走原来的未启动分支，清除旧计时器和二分握手。 */
-        static uint8_t olaOwned;
-        uint8_t wasOwned=olaOwned;
-        olaOwned=App_OLA_Process(xFlag_CopyFromMaster);
+        KS_OLA_Run(xFlag_CopyFromMaster, &stStGlobalParam, USE_PROSAMPLE_V2,
+                   &g_uiTime_OffsetAutoCtl, &g_uiTime_xBaseDone_OffsetAutoCtl, &g_dwRemainTime_OffsetCtl);
         if (xFlag_CopyFromMaster)
         {
-            if (wasOwned) {
-                g_uiTime_OffsetAutoCtl=0;
-                g_uiTime_xBaseDone_OffsetAutoCtl=0;
-                g_dwRemainTime_OffsetCtl=0;
-            }
-            if (!olaOwned || !wasOwned) {
-#endif
-			KS_AutoFocusCtl_MoonPro(1,
-									&stStGlobalParam,
-									&g_uiTime_OffsetAutoCtl,//偏移自调控制时间计数
-									&g_uiTime_xBaseDone_OffsetAutoCtl,//基线稳定多久计数
-									&g_dwRemainTime_OffsetCtl//本次调整持续时间计数
-									);
-
-#if KS_USE_OFFSET_LIGHT_AUTO
-            }
-#endif
 			//光纤参数处理
 			KS_FB_DacOutCtl(stStGlobalParam.rOffset_T1,
 					stStGlobalParam.rSource_Light_T1,
