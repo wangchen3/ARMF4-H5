@@ -11,6 +11,8 @@
 #    round_t?.bin 为动态选择的 RGB 通道最近一次 4000 点粗采样，原始 uint8。
 #    粗采样独立刷新，RoundTurn 与 FineTurn 分别计数。
 
+# 在写文件前确认当前 ELF 包含 ARM 最优拟合参数。调试 ELF 须与板上固件一致。
+set $phase_fit_size = sizeof(g_stKsPhaseShadow.First.FitBaselineADC)
 set $phase_gate_points = stStCalcParam_In.i_iEachGatePointsNr
 set $phase_gates = 1 + (stStCalcParam_In.i_xFlag_Gate_double != 0)
 set $phase_fine_points = stStGlobalParam.iGateWidthFinePt_Act
@@ -69,6 +71,9 @@ else
     printf "Arrange=%u\nFollowOther=%u\nMatchValid=%u\n", stStCalcParam_In.i_iMarkArrangeId, g_stKsPhaseShadow.FollowOther, g_stKsPhaseShadow.Valid
     printf "Valid1=%u\nLeading1=%.9g\nTrailing1=%.9g\nDelta1=%.9g\n", g_stKsPhaseShadow.First.Valid, g_stKsPhaseShadow.First.Leading50, g_stKsPhaseShadow.First.Trailing50, g_stKsPhaseShadow.First.Delta
     printf "Valid2=%u\nLeading2=%.9g\nTrailing2=%.9g\nDelta2=%.9g\n", g_stKsPhaseShadow.Second.Valid, g_stKsPhaseShadow.Second.Leading50, g_stKsPhaseShadow.Second.Trailing50, g_stKsPhaseShadow.Second.Delta
+    printf "FitOrigin1=%.9g\nFitBase1=%.9g\nFitAmp1=%.9g\n", g_stKsPhaseShadow.First.FitOriginPoint, g_stKsPhaseShadow.First.FitBaselineADC, g_stKsPhaseShadow.First.FitAmplitudeADC
+    printf "FitOrigin2=%.9g\nFitBase2=%.9g\nFitAmp2=%.9g\n", g_stKsPhaseShadow.Second.FitOriginPoint, g_stKsPhaseShadow.Second.FitBaselineADC, g_stKsPhaseShadow.Second.FitAmplitudeADC
+    printf "ArmFitExport=1\n"
     set logging enabled off
     echo ARM waveform snapshot complete.\n
   end

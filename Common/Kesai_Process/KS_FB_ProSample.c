@@ -56,6 +56,10 @@ StPickOutFakePointIn stStPickOutFakePointIn;
 //    return 3.0 - current_width;
 //}
 
+#if defined(STM32F412Zx) && defined(__GNUC__) && !defined(__clang__)
+/* F4 应用区为 128 KiB，精采样调度函数按尺寸优化。 */
+__attribute__((optimize("Os")))
+#endif
 void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	uint16_t* i_puiFineData1,										//精采样数据起始地址T1
 	uint16_t* i_puiFineData2,										//精采样数据起始地址T2

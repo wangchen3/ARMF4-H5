@@ -100,10 +100,27 @@ static KsPhaseShadow phase_shadow_result(const StCalcParam_In *input, const StCa
 		return shadow;
 	}
 
+#ifdef KS_DWT_CYCCNT
+	const int timing = g_byCalcErr_DwtInited && !g_byCalcErr_DwtFail;
+	const uint32_t fitStart = timing ? KS_DWT_CYCCNT : 0;
+#endif
 	shadow.First = phase_match_signal(input, output, first_gate, first_channel);
 	shadow.Second = phase_match_signal(input, output, second_gate, second_channel);
+#ifdef KS_DWT_CYCCNT
+	const uint32_t fitCycles = timing ? KS_DWT_CYCCNT - fitStart : 0;
+#endif
 	if (shadow.First.Valid && shadow.Second.Valid)
 	{
+#ifdef KS_DWT_CYCCNT
+		if (fitCycles)
+		{
+			const float ms = fitCycles * 1000.0f / SystemCoreClock;
+			if (g_stKsPhaseTiming.FirstFitMs == 0.0f)
+				g_stKsPhaseTiming.FirstFitMs = ms;
+			else
+				g_stKsPhaseTiming.FollowMs = ms;
+		}
+#endif
 		const float first = phase_position(&shadow.First, input->i_iMarkTypId);
 		const float second = phase_position(&shadow.Second, input->i_iMarkTypId);
 		float error = (first - second) * input->i_rSysPrecision * 100.0f;

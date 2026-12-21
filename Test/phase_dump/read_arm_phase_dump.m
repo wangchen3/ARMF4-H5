@@ -108,17 +108,21 @@ if hasMeta
             meta.RoundTurn, rgbName(meta.RoundRGB1), rgbName(meta.RoundRGB2));
     end
 end
-% 每个有效匹配使用 ARM 导出的交点和 Δ 固定相位，用同圈数据复算幅值和基线。
+% 旧快照只显示实测波形和已有的交点。
 data.Fit = cell(gates, 2);
-if hasMeta
+hasArmFit = hasMeta && isfield(meta,'ArmFitExport') && meta.ArmFitExport == 1;
+if hasArmFit
     for gate = 1:gates
         for ch = 1:2
             match = matchIndex(meta, gate, ch);
             if match && meta.(sprintf('Valid%d', match))
-                data.Fit{gate, ch} = replayFit(data, gate, ch, match);
+                data.Fit{gate, ch} = displayArmFit(data, match);
             end
         end
     end
+end
+if hasMeta && ~hasArmFit
+    fprintf('此快照缺少 ARM 最终拟合参数，显示实测波形和已记录的交点。\n');
 end
 if showPlot
     drawSnapshot(data, gates, hasMeta);
@@ -209,9 +213,12 @@ for gate = 1:gates
             fit = data.Fit{gate, ch};
             if ~isempty(fit)
                 plot(ax, data.FineX, fit.WaveADC, '--', 'Color', [0.85 0.25 0.05], ...
-                    'LineWidth', 1.6, 'DisplayName', '匹配模板（幅值复算）');
-                xline(ax, fit.Leading50 * meta.FineStepMm, ':', '前沿 50%', 'HandleVisibility','off');
-                xline(ax, fit.Trailing50 * meta.FineStepMm, ':', '后沿 50%', 'HandleVisibility','off');
+                    'LineWidth', 1.6, 'DisplayName', 'ARM 现场拟合模板');
+            end
+            mi = matchIndex(meta,gate,ch);
+            if mi && meta.(sprintf('Valid%d',mi))
+                xline(ax, meta.(sprintf('Leading%d',mi))*meta.FineStepMm, ':', '前沿 50%', 'HandleVisibility','off');
+                xline(ax, meta.(sprintf('Trailing%d',mi))*meta.FineStepMm, ':', '后沿 50%', 'HandleVisibility','off');
             end
         end
         title(ax, sprintf('波门 %d · T%d', gate, ch));
@@ -248,73 +255,25 @@ else
 end
 end
 
-function fit = replayFit(data, gate, ch, match)
-% 对应 ks_phase_template.c 的 template_edge_mm、sample_template 和 fit_phase。
-% 横向位置已由 ARM 选定。后直边按固件约定反向计算，再恢复波门坐标。
+function fit = displayArmFit(data, match)
+% 只用 ARM 最佳候选的参数生成显示坐标。没有读取实测波形参与求解。
 m = data.Meta;
-shape = data.Template.U16;
-signal = data.FineFiltered(:,ch,gate);
-peak = max([signal; data.FineRaw(1,ch,gate)]);
-point = (0:numel(signal)-1)';
 fit.Leading50 = m.(sprintf('Leading%d',match));
 fit.Trailing50 = m.(sprintf('Trailing%d',match));
 fit.Delta = m.(sprintf('Delta%d',match));
-reverse = m.TemplateDirection == 2;
-edge = fit.Leading50;
-delta = fit.Delta;
-if reverse
-    signal = flipud(signal);
+fit.OriginPoint = m.(sprintf('FitOrigin%d',match));
+fit.BaselineADC = m.(sprintf('FitBase%d',match));
+fit.AmplitudeADC = m.(sprintf('FitAmp%d',match));
+point = (0:m.GatePoints-1)';
+shape = data.Template.U16;
+if m.TemplateDirection == 2
+    point = m.GatePoints-1-point;
     shape = flipud(shape);
-    edge = point(end) - fit.Trailing50;
-    delta = -delta;
 end
-fraction = [0.1 0.5 0.9];
-edgeMm = zeros(size(fraction));
-for k = 1:numel(fraction)
-    level = 65535 * fraction(k);
-    j = find(shape >= level,1);
-    if isempty(j) || j == 1
-        error('模板的直边缺少 %.0f%% 交点。',100*fraction(k));
-    end
-    part = (level-shape(j-1))/(shape(j)-shape(j-1));
-    edgeMm(k) = m.TemplateOriginMm + (j-2+part)*m.TemplateStepMm;
-end
-matchedOrigin = edge - edgeMm(2)/m.FineStepMm;
-coarseOrigin = matchedOrigin - delta;
-window = point >= coarseOrigin+edgeMm(1)/m.FineStepMm-60 & ...
-         point <= coarseOrigin+edgeMm(3)/m.FineStepMm+15;
-u = (point-matchedOrigin)*m.FineStepMm;
-depth = round(interp1(data.Template.X,shape,u,'linear',0))/65535;
-depth(u <= data.Template.X(1) | u >= data.Template.X(end)) = 0;
-r = depth(window);
-y = signal(window);
-if numel(y)<12 || peak<=0 || max(r)==min(r)
-    error('波门 %d T%d 的快照无法复原拟合窗口。',gate,ch);
-end
-% 与固件相同的4轮加权直线拟合。使用带符号幅值可同时表达正、反极性。
-anchor = y(1);
-y = y-anchor;
-w = ones(size(y));
-for k=1:4
-    sw=sum(w); sr=sum(w.*r); srr=sum(w.*r.*r);
-    sy=sum(w.*y); sry=sum(w.*r.*y);
-    det=sw*srr-sr*sr;
-    amp=(sw*sry-sr*sy)/det;
-    base=(srr*sy-sr*sry)/det;
-    residual=y-base-amp*r;
-    w=1./(1+(residual*10/peak).^2);
-end
-fit.BaselineADC = anchor+base;
-fit.AmplitudeADC = amp;
-fit.WaveADC = fit.BaselineADC + amp*depth;
-fit.Window = window;
-if reverse
-    fit.WaveADC = flipud(fit.WaveADC);
-    fit.Window = flipud(window);
-end
-fit.WindowRMSE = sqrt(mean(residual.^2));
-fprintf('波门%d T%d | Δ=%+.2f 点 | 复算基线 %.1f，幅值 %+.1f ADC | 拟合窗口 RMSE %.1f ADC\n',...
-    gate,ch,fit.Delta,fit.BaselineADC,fit.AmplitudeADC,fit.WindowRMSE);
+u = (point-fit.OriginPoint)*m.FineStepMm;
+depth = round(interp1(data.Template.X,shape,u,'linear',0));
+depth(u<=data.Template.X(1) | u>=data.Template.X(end)) = 0;
+fit.WaveADC = fit.BaselineADC + fit.AmplitudeADC*(depth/65535);
 end
 
 function name = rgbName(code)
