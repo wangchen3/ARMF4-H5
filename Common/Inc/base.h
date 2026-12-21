@@ -46,6 +46,12 @@
 #define GET_CUR_CHANNEL_RGB(CHANNEL_RGB,ID) (ID==2 ? (CHANNEL_RGB & 0x0F) : ((CHANNEL_RGB & 0xF0) >> 4))
 /* 主站 dwFlag_Ctl 的 bit13/14 分别是 T1/T2 小信号，返回 bit0=T1、bit1=T2。 */
 #define KS_SMALL_SIGNAL_MASK(flags) ((uint8_t)(((uint32_t)(flags) >> 13) & 3u))
+//Yang.zj 2026.12.21.154911 新款月光宝盒PRO极性处理(1=新款月光宝盒PRO 0=旧款)
+#ifndef KS_NEW_MOONBOX_PRO
+#define KS_NEW_MOONBOX_PRO	0
+#endif
+#define KS_MOONBOX_PRO_MIRROR_R(p, eye) \
+	((p)->xFlag_SlaveUseCmm_Pro && GET_CUR_CHANNEL_RGB((p)->bySignalSelect, eye) == CURR_VISU_R)
 #define DEBUG_TEMP
 //2026.12.7.143044 同步|自F4&H5_using合并 2026.12.8
 #define GET_NET_TIME  TRUE //获取网络时钟宏@2026.12.5.151735+
@@ -74,7 +80,11 @@
 /*@AI liu.yt.AI/2026.10.13.172500/参考moonboxpro同步版本号命名规则：火眼产品位保持3，架构位改为F4/H5兼容架构2。 */
 /*@AI liu.yt.AI/2026.10.16.175712/升级芯片不匹配时数码管站号500ms亮/500ms灭持续闪烁。 */
 
-#define DWVERSION 3226120819
+// 添加适配最新月光宝盒PRO的极性处理
+#define DWVERSION 3226122118
+// 最新波形补全ARM
+//#define DWVERSION 3226121719
+//#define DWVERSION 3226120819
 //udiNetTime_Send2Main在发送06号命令时强制更新
 //#define DWVERSION 3226120814
 //2026.12.8合并版: F4&H5_using 9项功能(PT100/网络时钟/PDU V2+06命令/版本上报固高/DWT/F4位置修复/UR42站号4与9600)合入置信度+放大倍数版
@@ -1011,6 +1021,10 @@ typedef struct{
 	uint32_t udiNetTime_GetFineSample;//获取到精采样时的网络时钟@单位是8ns
 	uint32_t udiNetTime_CalcErr;//计算出误差时的网络时钟@单位是8ns
 	uint32_t udiNetTime_Send2Main;//发送到主站时的网络时钟@单位是8ns
+
+	// 2026.12.19.202418 人机波形信息添加内容
+	float WaveWidth_T1; // T1波形50%阈值切割宽度
+	float WaveWidth_T2; // T2波形50%阈值切割宽度
 
 }StGlobalParam,*LP_StGlobalParam;
 #pragma pack()

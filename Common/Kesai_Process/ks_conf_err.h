@@ -32,7 +32,13 @@
 /* 置信度计算总开关(编译期闸门)
  * 1 = 模块参与编译:每圈KS_CalcError_ARC之后计算置信度分数(仅记录,不接入误差链)
  * 0 = 完全回退原行为(本模块不参与编译),恢复本宏重新编译即可 */
+#ifndef KS_USE_CONF_ERR
+#if defined(STM32H562xx)
 #define KS_USE_CONF_ERR		1
+#else
+#define KS_USE_CONF_ERR		0
+#endif
+#endif
 
 /* 参数输入与运行期显示开关(经485人机下发,见modbus485.c; 调试器亦可直接观测/修改):
  *   xEnableConfErr ← 人机xConfErrEn@读写4WUB3194(默认0=关,显0; 非0=开,送显且允许改s50/τ)
@@ -53,6 +59,8 @@ extern REAL rConfCkLastV;		/* 纵向本圈CK置信度C×100 */
 extern REAL rConfQnLastV;		/* 纵向本圈Qn置信度(0~100) */
 extern REAL rConfCkLastH;		/* 横向本圈CK置信度C×100 */
 extern REAL rConfQnLastH;		/* 横向本圈Qn置信度 */
+extern REAL rConfLastRevT1;		/* T1 波形质量，0~100 */
+extern REAL rConfLastRevT2;		/* T2 波形质量，0~100 */
 
 /* 全状态复位:CK流历史+混合递推状态+记录变量清零(工况变化检测在Process内自持,
  * 外部无需调用,公开备用) */

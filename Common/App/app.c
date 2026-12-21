@@ -102,6 +102,22 @@ StVersion KS_ArmVerStr2RingNetVerStr()
 }
 
 
+#if KS_NEW_MOONBOX_PRO
+uint8_t App_OffsetMirrorR(uint8_t eye)
+{
+	return KS_MOONBOX_PRO_MIRROR_R(&stStGlobalParam, eye);
+}
+
+static void App_FlipBytes(uint8_t *data, int32_t count)
+{
+	while (count-- > 0)
+	{
+		*data = (uint8_t)~*data;
+		++data;
+	}
+}
+#endif
+
 /*@AI 2026.10.10/10ms计时入口：只递增计数，保持原TIM3中断节拍 */
 void App_OnTick10ms(void)
 {
@@ -318,6 +334,13 @@ void App_Run(void)
 	  if(iRoundSampleFlag==1 && !xDealRsData)//2025.09.02.121249 增加处理粗采样标志无效时再次进入
 	  {
 		stStGlobalParam.uiRSampleCounter +=1;
+#if KS_NEW_MOONBOX_PRO
+		if (stStGlobalParam.xFlag_SlaveUseCmm_Pro)
+		{
+			App_FlipBytes(pbyRoundData1, MAX_ROUND_POINT);
+			App_FlipBytes(pbyRoundData2, MAX_ROUND_POINT);
+		}
+#endif
 		iRoundSampleFlag = 0;
 		//xUpdateRsData_Hmi = TRUE;//更新粗采样界面数据
 		xDealRsData = TRUE;//处理粗采样数据@2025.8.6.183048+
@@ -443,6 +466,16 @@ void App_Run(void)
 			if(stStGlobalParam.xFlag_SlaveUseCmm_Pro)
 			{
 				GT_RN_SampleGetFineData( pbyFineData1, pbyFineData2, &iFineSampleFlag );
+#if KS_NEW_MOONBOX_PRO
+				if (iFineSampleFlag == 1)
+				{
+					const int32_t bytes = (int32_t)stStGlobalParam.iGateWidthFinePt_Act * 2;
+					if (App_OffsetMirrorR(1))
+						App_FlipBytes(pbyFineData1, bytes);
+					if (App_OffsetMirrorR(2))
+						App_FlipBytes(pbyFineData2, bytes);
+				}
+#endif
 			}
 			else//月光宝盒
 			{

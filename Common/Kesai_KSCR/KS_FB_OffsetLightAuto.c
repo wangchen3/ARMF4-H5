@@ -606,6 +606,9 @@ static void advance(KS_OLA_ChannelContext *c, uint32_t now, KS_OLA_ControlOutput
         out->action[ch]=d->action;
         out->volts[ch]=c->target/1000.0f;
         c->code=(uint16_t)(out->volts[ch]*(65535.0f/5.0f));
+        //Yang.zj 2026.12.21.154911 新款月光宝盒PRO极性处理
+        if (d->action==OLA_OFFSET && d->selection.offsetMirror)
+            c->code=(uint16_t)(65535u-c->code);
         d->t_request=now;
         d->state=OLA_WAIT_APPLY;
         break;
@@ -860,6 +863,9 @@ static uint8_t controlStep(uint8_t online, StGlobalParam *p, uint8_t useV2)
         KS_OLA_Selection *s = &in.selection[ch];
         s->device = p->xFlag_SlaveUseCmm_Pro;
         s->rgb = GET_CUR_CHANNEL_RGB(p->bySignalSelect, ch+1);
+#if KS_NEW_MOONBOX_PRO
+        s->offsetMirror = KS_MOONBOX_PRO_MIRROR_R(p, ch+1);
+#endif
         s->bipolar = (p->dwFlag_Ctl >> 9) & 1u;
         s->width = p->iGateWidthFnPt;
         s->total = p->iGateWidthFinePt_Act;

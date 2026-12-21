@@ -407,6 +407,8 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 				index_T = 1; // 逆序用T2
 			}
 			i_pstStGlobalParam->WaveWidth = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrWidthOfThresholdLevel[index_T][0] * stStCalcParam_In.i_rSysPrecision;
+			i_pstStGlobalParam->WaveWidth_T1 = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrWidthOfThresholdLevel[0][0] * stStCalcParam_In.i_rSysPrecision;
+			i_pstStGlobalParam->WaveWidth_T2 = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrWidthOfThresholdLevel[1][0] * stStCalcParam_In.i_rSysPrecision;
 		}
 		}
 

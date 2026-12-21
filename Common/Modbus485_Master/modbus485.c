@@ -12,6 +12,7 @@
 #include "string.h"//内存操作
 #include "bsp.h"/*@AI 2026.10.10/F4与H5共用485裸寄存器收发，必须走芯片抽象宏*/
 #include "../Kesai_Process/ks_conf_err.h"/*@AI 2026.12.07.154000//置信度显示/参数通道接线(F4/H5共用, KS_USE_CONF_ERR=0时模块与接线一同退出; 相对路径不依赖工程include配置) */
+#include "../Kesai_Process/ks_phase_template.h"//Yang.zj 2026.12.20.161440//人机"误差跳动丝"显示复用: KS_PHASE_ENABLED(波形补全开关判据,与精采样phaseEnabled同源)+KS_PhaseFusionParams()(主站95号包下发ξ); 相对路径不依赖工程include配置 */
 #if BSP_CPU_H5/*@AI 2026.11.19.143500//光纤行走模块接口(KS_Usart3Fiber函数族与FIBERBTN2宏与g_外部量), 误删重建补; 相对路径不依赖工程include配置 */
 #include "../Usart3_Comm/usart3_comm.h"
 #endif
@@ -2681,8 +2682,13 @@ _Static_assert(offsetof(Data_RW, awRsv_RdWr) == (3197 - 3121) * sizeof(uint16_t)
 /* 只写扩展区首字对应人机 0121，报文起始地址为 120。 */
 _Static_assert(sizeof(DynaData_WO_485_Ex) == 120 * sizeof(uint16_t), "485 WO Ex size");
 _Static_assert(offsetof(DynaData_WO_485_Ex, byOLA_Status) == (154 - 121) * sizeof(uint16_t), "OLA status address");
-_Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T1) == (155 - 121) * sizeof(uint16_t), "OLA T1 error address");
-_Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T2) == (156 - 121) * sizeof(uint16_t), "OLA T2 error address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, WaveWidth_T1_485) == (155 - 121) * sizeof(uint16_t), "T1 width address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, WaveWidth_T2_485) == (156 - 121) * sizeof(uint16_t), "T2 width address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wConfPack_T1) == (157 - 121) * sizeof(uint16_t), "T1 quality address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wConfPack_T2) == (158 - 121) * sizeof(uint16_t), "T2 quality address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, uiErrJitter_Xi) == (159 - 121) * sizeof(uint16_t), "Xi address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T1) == (160 - 121) * sizeof(uint16_t), "OLA T1 error address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T2) == (161 - 121) * sizeof(uint16_t), "OLA T2 error address");
 
 
 //485通讯数据的赋值
@@ -3205,6 +3211,43 @@ void KS_SetData_485(
 	/*@AI 2026.12.07.120000//xi.hy.AI//0141挪出H5守卫(F4也填, 统一版人机位置闪变案):
 	 *F4值源=回拉块把屏策略真值加工进iPosCurHmi; 两机型0141同语义=ARM下发的位置显示值|自F4&H5_using合并 2026.12.8 */
 	i_pstVisuCommData->dynaData_WO_Ex.iPosCur_FiberMove	= i_pstStGlobalParam->iPosCurHmi_FiberMove;
+	// 2026.12.19.230921 通讯的人机信息波形宽度显示
+	i_pstVisuCommData->dynaData_WO_Ex.WaveWidth_T1_485=(uint16_t)(i_pstStGlobalParam->WaveWidth_T1*100);
+	i_pstVisuCommData->dynaData_WO_Ex.WaveWidth_T2_485=(uint16_t)(i_pstStGlobalParam->WaveWidth_T2*100);
+	//Yang.zj 2026.12.20.161440 人机"波形信息集合"后两行显示字(通道0157/0158/0159, 均为只写区)
+	/*@Yang.zj 2026.12.20.161440//误差跳动丝(通道0159): 波形补全开关(dwFlag_Ctl.16, 主站按物理轴下发)关→0;
+	 *开→主站95号包下发的参考跳动ξ(丝, 即融合权重w=(ξ/LocalJump)²+0.1122里的ξ, KS_PhaseFusionParams()->RefSilk)×1000,
+	 *人机÷1000还原; 参数无效/超时时候选参数内置为0→自然发0; KS_PHASE_FUSION_ENABLE=0(无融合)时恒0 */
+	{
+#if KS_PHASE_FUSION_ENABLE
+		uint8_t xWaveAlignOn = (uint8_t)KS_PHASE_ENABLED(i_pstStGlobalParam->dwFlag_Ctl);
+		i_pstVisuCommData->dynaData_WO_Ex.uiErrJitter_Xi = xWaveAlignOn ? (uint16_t)KS_ROUND(KS_PhaseFusionParams()->RefSilk*1000) : 0;
+#else
+		i_pstVisuCommData->dynaData_WO_Ex.uiErrJitter_Xi = 0;
+#endif
+	}
+#if KS_USE_CONF_ERR
+	/*@Yang.zj 2026.12.20.161440//波形质量T1/T2分路两字(通道0157/0158)=T1/T2各路融合置信度F(0~100四舍五入钳位, 每字一路不打包, 人机直显):
+	 *数据源ks_conf_err.c记录变量rConfLastRevT1/T2(纵向融合实际用到的T1/T2路流各自的F, 同通道多路取短板);
+	 *与下方wConfPack同受xEnableConfErr门控(人机xConfErrEn@读写4WUB3194非0才送显, =0填0);
+	 *置信度模块关闭(KS_USE_CONF_ERR=0)时本块不参与编译, 两字恒0 */
+	{
+		uint16_t uiConfT1Tmp = 0;
+		uint16_t uiConfT2Tmp = 0;
+		if (xEnableConfErr)
+		{
+			uiConfT1Tmp = (uint16_t)(rConfLastRevT1 + 0.5f);
+			if (uiConfT1Tmp > 100) uiConfT1Tmp = 100;
+			uiConfT2Tmp = (uint16_t)(rConfLastRevT2 + 0.5f);
+			if (uiConfT2Tmp > 100) uiConfT2Tmp = 100;
+		}
+		i_pstVisuCommData->dynaData_WO_Ex.wConfPack_T1 = uiConfT1Tmp;
+		i_pstVisuCommData->dynaData_WO_Ex.wConfPack_T2 = uiConfT2Tmp;
+	}
+#else
+	i_pstVisuCommData->dynaData_WO_Ex.wConfPack_T1 = 0;
+	i_pstVisuCommData->dynaData_WO_Ex.wConfPack_T2 = 0;
+#endif
 #if KS_USE_CONF_ERR
 	/*@AI 2026.12.07.154000//只写快速区:置信度显示三字(自moonboxpro KS_SetData_485同款打包逐行移植)|@AI 2026.12.08//接入xEnableConfErr门控:
 	 *wConfPack(0151)高8位=纵向融合置信度F(0~100四舍五入钳位)|低8位=横向F,

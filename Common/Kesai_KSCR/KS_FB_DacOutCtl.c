@@ -12,6 +12,9 @@
 #include "modbus485.h"
 #include "KS_FB_OffsetLightAuto.h"
 
+#if KS_NEW_MOONBOX_PRO
+extern uint8_t App_OffsetMirrorR(uint8_t eye);
+#endif
 
 void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 					float i_rSource_Light_T1,   		//T1光源
@@ -41,10 +44,23 @@ void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 	uint16_t wBias_T2=0;
 	uint16_t wBrightness_Light_T2=0;
 	int16_t iRtn;
+#if KS_NEW_MOONBOX_PRO
+	static uint8_t mirror1Previous, mirror2Previous;
+	const uint8_t mirror1 = App_OffsetMirrorR(1);
+	const uint8_t mirror2 = App_OffsetMirrorR(2);
+#endif
 	//修改了才写值
-	if(i_rOffSet_T1!=rOffSet_T1_Pre) //T1偏移
+	if(i_rOffSet_T1!=rOffSet_T1_Pre
+#if KS_NEW_MOONBOX_PRO
+	    || mirror1 != mirror1Previous
+#endif
+	) //T1偏移
 	{
 		wOffSet_T1=i_rOffSet_T1*fCoeff;
+#if KS_NEW_MOONBOX_PRO
+		if (mirror1) wOffSet_T1 = (uint16_t)(65535u - wOffSet_T1);
+		mirror1Previous = mirror1;
+#endif
 		iRtn = GT_RN_WriteFPGA(ADR_OFFSET_T1, &wOffSet_T1);
         KS_OLA_OnDac(0,OLA_OFFSET,wOffSet_T1,iRtn);
 	}
@@ -68,9 +84,17 @@ void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 		iRtn = GT_RN_WriteFPGA(ADR_BRIGHTNESS_LIGHT_T1, &wBrightness_Light_T1);
 	}
 
-	if(i_rOffSet_T2!=rOffSet_T2_Pre) //T2偏移
+	if(i_rOffSet_T2!=rOffSet_T2_Pre
+#if KS_NEW_MOONBOX_PRO
+	    || mirror2 != mirror2Previous
+#endif
+	) //T2偏移
 	{
 		wOffSet_T2=i_rOffSet_T2*fCoeff;
+#if KS_NEW_MOONBOX_PRO
+		if (mirror2) wOffSet_T2 = (uint16_t)(65535u - wOffSet_T2);
+		mirror2Previous = mirror2;
+#endif
 		iRtn = GT_RN_WriteFPGA(ADR_OFFSET_T2, &wOffSet_T2);
         KS_OLA_OnDac(1,OLA_OFFSET,wOffSet_T2,iRtn);
 	}

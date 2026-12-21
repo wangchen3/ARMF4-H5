@@ -89,6 +89,11 @@ REAL rConfCkLastV = 0.0f;	/* 纵向本圈CK置信度C×100(短板流,流无效�
 REAL rConfQnLastV = 0.0f;	/* 纵向本圈Qn置信度(0~100,流无效时为0) */
 REAL rConfCkLastH = 0.0f;	/* 横向本圈CK置信度C×100 */
 REAL rConfQnLastH = 0.0f;	/* 横向本圈Qn置信度 */
+/*Yang.zj 2026.12.20.161440//T1/T2分路每圈融合置信度记录(0~100)|人机"波形质量"分路显示(只写通道0157/0158):
+ *每路F=√(本路CK×本路Qn),流取纵向融合实际用到的两路按通道归并(T1/T2=流idx奇偶),同通道两路取短板;
+ *有效圈刷新,丢失圈保持上次值;本圈无该通道的流参与记0(声明与语义详见ks_conf_err.h) */
+REAL rConfLastRevT1 = 0.0f;	/* T1路每圈融合置信度记录0~100 */
+REAL rConfLastRevT2 = 0.0f;	/* T2路每圈融合置信度记录0~100 */
 
 /* ---------------- 模块内部状态 ---------------- */
 /* CK流状态:上一圈三档交点+本圈位移标准差s(点,<0=本圈无效)|对应opt的s_optPrevX/s_optCurS
@@ -429,6 +434,13 @@ static REAL ks_conf_qn_conf(INT i0, INT i1)
 	return ((q0 < q1) ? q0 : q1) / 100.0f;
 }
 
+/*Yang.zj 2026.12.20.161440//单路融合置信度F=√(C×Qn)(0~1):复用上面两函数、两流传同一路idx即得本路CK/Qn
+ *(流无效返回0),与ks_conf_note_ck内"本流置信度"同式;供T1/T2分路记录(rConfLastRevT1/T2)使用 */
+static REAL ks_conf_stream_conf(INT idx, REAL rPrecMm)
+{
+	return sqrtf(ks_conf_ck_conf(idx, idx, rPrecMm) * ks_conf_qn_conf(idx, idx));
+}
+
 /* 递推混合:out_k=conf·E_k+(1-conf)·out_{k-1};哨兵圈(≤-32767)直通不更新历史;
  * 首个有效圈直接输出;四舍五入钳位±32767 |移植KSOptBlendOutput
  * (本工程暂不接入误差链,此递推状态仅为后续接入预留,不影响任何上报值) */
@@ -472,6 +484,7 @@ void KS_ConfErr_Reset(void)
 	rConfLastRevH = 0.0f;
 	rConfCkLastV = 0.0f; rConfQnLastV = 0.0f;
 	rConfCkLastH = 0.0f; rConfQnLastH = 0.0f;
+	rConfLastRevT1 = 0.0f; rConfLastRevT2 = 0.0f;/*Yang.zj 2026.12.20.161440//T1/T2分路记录同步清零 */
 }
 
 void KS_ConfErr_Process(uint8_t i_byColorIdCur,
@@ -579,6 +592,20 @@ void KS_ConfErr_Process(uint8_t i_byColorIdCur,
 		rConfLastRevV = rFV * 100.0f;/* 有效圈刷新记录变量 */
 		rConfCkLastV = rCV * 100.0f;/* CK/Qn子分数同步记录(C∈[0,1]×100,Qn_conf返回0~1归一×100还原) */
 		rConfQnLastV = rQV * 100.0f;
+		/*Yang.zj 2026.12.20.161440//T1/T2分路记录刷新(与纵向记录同条件:有效圈才刷,丢失圈保持):
+		 *本圈纵向用到的两路流(i0/i1)按通道归并——流idx=波门组*2+通道,奇偶位即通道T1/T2;
+		 *同一通道两路(双波门跟任意色时两路同为T1或T2)取短板(低者);rCh哨兵2.0(>1)=该通道本圈无流参与→记0 */
+		{
+			REAL rChT1 = 2.0f, rChT2 = 2.0f, rFs;
+			rFs = ks_conf_stream_conf(i0, rPrecMm);
+			if (i0 & 1)	rChT2 = rFs;
+			else		rChT1 = rFs;
+			rFs = ks_conf_stream_conf(i1, rPrecMm);
+			if (i1 & 1)	{ if (rFs < rChT2) rChT2 = rFs; }
+			else		{ if (rFs < rChT1) rChT1 = rFs; }
+			rConfLastRevT1 = (rChT1 > 1.0f ? 0.0f : rChT1) * 100.0f;
+			rConfLastRevT2 = (rChT2 > 1.0f ? 0.0f : rChT2) * 100.0f;
+		}
 	}
 
 	/* ⑤横向:同纵向(流选取按i_xFlag_Follow_Other_H) */

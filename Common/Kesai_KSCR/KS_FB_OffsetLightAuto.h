@@ -31,6 +31,7 @@ typedef struct {
     uint8_t rgb, bipolar, reverse, device;
     uint8_t gate, gateCount; /* zero-based gate, count 0 = unsupported */
     int16_t width, total, start, secondStart;
+    uint8_t offsetMirror; /* Yang.zj 2026.12.21.154911 新款月光宝盒PRO极性处理 */
 } KS_OLA_Selection;
 typedef struct {
     uint32_t now;
