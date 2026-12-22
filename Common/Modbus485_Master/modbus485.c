@@ -2689,6 +2689,10 @@ _Static_assert(offsetof(DynaData_WO_485_Ex, wConfPack_T2) == (158 - 121) * sizeo
 _Static_assert(offsetof(DynaData_WO_485_Ex, uiErrJitter_Xi) == (159 - 121) * sizeof(uint16_t), "Xi address");
 _Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T1) == (160 - 121) * sizeof(uint16_t), "OLA T1 error address");
 _Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T2) == (161 - 121) * sizeof(uint16_t), "OLA T2 error address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wReserved162) == (162 - 121) * sizeof(uint16_t), "485 WO 162");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wReserved163) == (163 - 121) * sizeof(uint16_t), "485 WO 163");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_SmallSignalMask) == (164 - 121) * sizeof(uint16_t), "485 WO 164");
+_Static_assert(offsetof(DynaData_WO_485_Ex, aRsv_HignComm) == (165 - 121) * sizeof(uint16_t), "485 WO 165");
 
 
 //485通讯数据的赋值

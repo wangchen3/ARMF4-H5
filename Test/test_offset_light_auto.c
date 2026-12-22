@@ -17,6 +17,7 @@ static void setup(void)
 {
     KS_OLA_Init();
     memset(&registration,0,sizeof registration);
+    registration.minimumAmplitude=1986.0f;
     registration.samples[0]=fine[0];
     registration.samples[1]=fine[1];
     memset(&control,0,sizeof control);
@@ -117,9 +118,9 @@ static void simulate(int b0,int p0,int b1,int p1,int flat)
     }
     for (int i=0;i<2;i++) {
         printf("ch%d state=%d error=%d B=%d P=%d writes=%d\n",i,D(i).state,D(i).error,D(i).base,D(i).peak,actions[i]);
-        if (!i && flat) {assert(D(i).error==OLA_NO_MARK && !actions[i]);continue;}
-        assert(D(i).state==OLA_DONE && D(i).stableCount==3);
-        assert(!D(i).clipLow && !D(i).clipHigh && D(i).amplitude>2500);
+        if (!i && flat) {assert(D(i).error==OLA_NO_MARK && D(i).weakTrials==3 && D(i).restored);continue;}
+        assert(D(i).state==OLA_DONE && D(i).stableCount==2);
+        assert(!D(i).clipLow && !D(i).clipHigh && D(i).fineAmplitude>=D(i).targetAmplitude);
         if (actions[i]) assert(D(i).settleTicks>=10);
     }
 }
@@ -428,11 +429,11 @@ static void registrationTest(void)
         assert(D(i).fineAmplitude==1933+i && D(i).amplitude==1933+i);
         assert(D(i).action==OLA_LIGHT && D(i).deltaMv>0 && actions[i]==1);
     }
-    /* 2500 整仍需增强，略高于 2500 时按浮点值验收。 */
+    /* 恰好达到门槛不动，略低于门槛时增强。 */
     setup();start(OLA_FINE);
     mark(0,10000,12600);mark(1,10000,12600);
-    registration.amplitude[0]=2500.0f;
-    registration.amplitude[1]=2500.25f;
+    registration.amplitude[0]=1985.75f;
+    registration.amplitude[1]=1986.0f;
     for(int k=0;k<3;k++){ ++seq; control.now+=5; frame(256); for(int j=0;j<7;j++) process(1); }
     assert(actions[0]==1 && D(1).state==OLA_DONE && !actions[1]);
     setup();start(OLA_FINE);
@@ -456,7 +457,7 @@ static void weakTest(void)
     assert(D(0).state==OLA_SKIPPED && D(1).state==OLA_SKIPPED && !out.owned);
     for (int i=0;i<2;i++) {
         setup();control.smallSignalMask=1u<<i;control.selection[1-i].gateCount=0;
-        start(OLA_FINE);mark(i,10000,12500);
+        start(OLA_FINE);mark(i,10000,11500);
         for(int k=0;k<3;k++){++seq;control.now+=5;frame(256);for(int j=0;j<6;j++)process(1);}
         assert(actions[i]==1 && !actions[1-i] && D(1-i).state==OLA_SKIPPED);
         control.smallSignalMask=0;process(1);
@@ -464,7 +465,7 @@ static void weakTest(void)
     }
     simulate(12000,14504,30000,32504,0);
     assert(!actions[0] && !actions[1]);
-    /* 小幅值、基线靠下，需要先标定偏移，再进行耦合补偿。 */
+    /* 小幅值、基线靠下，先移动偏移腾出增光空间。 */
     setup();control.smallSignalMask=1;start(OLA_FINE);
     for(int k=0;k<90 && out.owned;k++) {
         int du=(int)(control.offset[0]*1000+0.5f)-2500;
@@ -472,7 +473,7 @@ static void weakTest(void)
         mark(0,1200+40*du-20*dv,2200+40*du+10*dv);
         ++seq;control.now+=5;frame(256);for(int j=0;j<8;j++)process(1);
     }
-    assert(D(0).state==OLA_DONE && D(0).amplitude>2500 && D(0).modelMask==3);
+    assert(D(0).state==OLA_DONE && D(0).amplitude>=2483 && D(0).enhancing);
     assert(control.offset[0]>2.5f && control.light[0]>1.5f);
     assert(!actions[1]);
     /* 标志移除和人工改参必须优先于失败回退。 */
@@ -524,8 +525,11 @@ static void sweep(void)
             for (int j=0;j<8;j++) process(1);
         }
         assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
-        assert(actions[0]>0 && actions[1]>0);
-        assert(D(0).amplitude>2500 && D(1).amplitude>2500);
+        for (int ch=0;ch<2;ch++) {
+            int weak=((p&~3)-(b&~3))<1986;
+            assert((actions[ch]>0)==weak);
+            assert(D(ch).fineAmplitude>=(weak ? 2482.5f : 1986.0f));
+        }
     }
     puts("2000 dual-channel linear simulations passed");
 }
@@ -546,13 +550,12 @@ static void gateEditTest(void)
     setup();start(OLA_FINE);
     mark(0,20000,21800);mark(1,20000,21800);
     for(int k=0;k<3;++k){++seq;control.now+=5;frame(256);process(1);}
-    process(1);
-    assert(D(0).state==OLA_APPLY && D(0).deltaMv==15);
+    assert(D(0).state==OLA_APPLY && D(0).deltaMv==50);
     start(OLA_GATE_EDIT);
     for(int k=0;k<6;++k){++seq;control.now+=5;frame(256);process(1);}
     assert(!out.owned && !actions[0] && !actions[1] && D(1).state==OLA_GATE_EDITED);
     start(OLA_FINE);
-    assert(out.owned && D(0).state==OLA_SAMPLE && !D(0).modelMask && !D(1).steps);
+    assert(out.owned && D(0).state==OLA_SAMPLE && !D(0).enhancing && !D(1).steps);
     control.selection[0].width++;
     process(1);
     assert(!out.owned && D(0).state==OLA_GATE_EDITED && D(1).state==OLA_GATE_EDITED);
@@ -568,8 +571,65 @@ static void gateEditTest(void)
     assert(D(0).active && D(0).stableCount==1 && D(0).width>0);
 }
 
+static void feedPair(int b0,int a0,int b1,int a1)
+{
+    mark(0,b0,b0+a0);
+    mark(1,b1,b1+a1);
+    for (int k=0;k<3;k++) {
+        ++seq; control.now+=5; frame(256);
+        for (int j=0;j<6;j++) process(1);
+    }
+}
+static void directTest(void)
+{
+    /* 按传入门槛判断，已达标的一路全程保持。 */
+    const int thresholds[]={655,1311,1986};
+    for(int k=0;k<3;k++) {
+        setup();
+        int m=thresholds[k];
+        registration.minimumAmplitude=(float)m;
+        start(OLA_FINE);
+        feedPair(10000,m-8,12000,m+8);
+        assert(actions[0]==1 && !actions[1] && D(1).state==OLA_DONE);
+        assert(D(0).targetAmplitude==1.25f*m);
+        feedPair(10000,m+24,12000,m+8);
+        assert(actions[0]==2 && !actions[1]);
+        feedPair(10000,m*2,12000,m+8);
+        assert(D(0).state==OLA_DONE && !actions[1]);
+    }
+    /* 确认极弱信号可以继续，反极性靠近物理上界先降低偏移。 */
+    setup();start(OLA_FINE);
+    feedPair(10000,300,500,1600);
+    assert(D(0).deltaMv==20 && D(1).action==OLA_OFFSET && D(1).deltaMv==-50);
+    feedPair(10000,800,5000,1600);
+    assert(D(0).deltaMv==80 && D(1).action==OLA_LIGHT);
+    feedPair(10000,2600,5000,2600);
+    assert(D(0).state==OLA_DONE && D(1).state==OLA_DONE);
+    /* 增光过冲后撤销并减半，反极性已达标通道不受影响。 */
+    setup();start(OLA_FINE);
+    feedPair(10000,1000,15000,2200);
+    assert(D(0).deltaMv==80);
+    feedPair(0,4000,15000,2200);
+    assert(D(0).action==OLA_LIGHT && D(0).deltaMv==-80);
+    feedPair(10000,1000,15000,2200);
+    assert(D(0).deltaMv==40);
+    feedPair(8000,2600,15000,2200);
+    assert(D(0).state==OLA_DONE && !actions[1]);
+    setup();start(OLA_FINE);
+    feedPair(200,2000,63200,2100);
+    assert(!actions[0] && !actions[1] && !out.owned);
+    setup();start(OLA_FINE);
+    feedPair(63200,1100,63200,1100);
+    assert(D(0).deltaMv==-20 && D(1).deltaMv==20);
+    setup();start(OLA_FINE);
+    registration.minimumAmplitude=0;
+    feedPair(10000,1000,15000,2000);
+    assert(D(0).error==OLA_BAD_INPUT && !actions[0] && !actions[1]);
+}
+
 int main(void)
 {
+    directTest();
     gateEditTest();
     setvbuf(stdout,NULL,_IONBF,0);
     simulate(6554,58982,6554,58982,0);
@@ -614,9 +674,9 @@ int main(void)
         r.stats[ch]=KS_OLA_ScanRound(coarse[ch],4000,control.selection[ch].bipolar,0);
     KS_OLA_InputRound(&r);
     mark(0,0,0);mark(1,10000,40000);
-    for (int i=0;i<12;i++) fine[1][i]=0;
-    for (int k=0;k<3;++k) {++seq;frame(256);process(1);}
-    assert(D(0).error==OLA_NEED_COARSE && D(1).error==OLA_BAD_GATE);
+    for (int i=0;i<12;i++) fine[1][i]=2000;
+    for (int k=0;k<4;++k) {++seq;control.now+=5;frame(256);process(1);}
+    assert(D(0).action==OLA_OFFSET && D(0).deltaMv==100 && D(1).error==OLA_BAD_GATE);
     setup();start(OLA_FINE);
     mark(0,8000,9800);mark(1,8000,9800);
     for (int k=0;k<40 && out.owned;k++) {

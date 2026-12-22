@@ -1,5 +1,5 @@
 /* 偏移与光源联合自调。主循环串行调用，末尾集中适配 ARM，不持有采样指针。
- * 输入电压 V，辨识和限幅 mV，时间戳单位 10 ms。调试命令见同名头文件。 */
+ * 输入电压 V，调整和限幅 mV，时间戳单位 10 ms。调试命令见同名头文件。 */
 #include "KS_FB_OffsetLightAuto.h"
 #if KS_USE_OFFSET_LIGHT_AUTO
 #include <string.h>
@@ -13,13 +13,12 @@ enum {
     ROUND_POINTS = 800, ROUND_FULL = 255, ROUND_MARGIN = 64, ROUND_AMP = 128,
     ROUND_EDGE = 2, DROWN_SPAN = 30, ROUND_MAX_MV = 120, RESTORE_MV = 100,
     ROUND_SEARCH_MV = 350, ROUND_DIM_MAX_MV = 350, ROUND_FAR = 16,
-    FULL = 65532, RAIL = 64, MARGIN = 1024, MIN_MARK = 512,
-    WEAK_LIMIT = 2500, AIM = 3000,
-    RECOVERY_MV = 10, PROBE = 15, MAX_STEP = 120, MIN_RESPONSE = 48,
-    ROUND_FRAMES = 2, FINE_FRAMES = 3, ROUND_NOISE = 3, FINE_NOISE = 384,
+    FULL = 65532, RAIL = 64, MARGIN = 3277, NEAR_EDGE = 1000,
+    RECOVERY_MV = 10, WEAK_FLOOR = 512, WEAK_TRIALS = 3, MIN_RESPONSE = 48, BAD_SHAPE_FRAMES = 3,
+    ROUND_FRAMES = 2, FINE_FRAMES = 2, ROUND_NOISE = 3, FINE_NOISE = 384,
     WAIT_MIN = 10, OBSERVE = 4, DAC_TIMEOUT = 50, FRAME_TIMEOUT = 1000,
     STABLE_TIMEOUT = 3000, RUN_TIMEOUT = 18000, MAX_STEPS = 30, ROUND_MAX_STEPS = 40,
-    MAX_RETRY = 3, MAX_STALL = 5
+    MAX_STALL = 5
 };
 enum { CLIP_B = 1, CLIP_P = 2 };
 volatile uint8_t g_byOLA_Enable, g_byOLA_Command;
@@ -30,14 +29,13 @@ typedef struct {
     uint32_t started, lastFrame, windowStart, waitingSince;
     uint16_t minB, maxB, minP, maxP, beforeB, beforeP, code;
     int16_t left, right, target;
-    uint8_t discard, seen, inRange, previousClip, clip, stall, mismatch, badShape;
-    uint8_t independent, returning, probing, wholeRail;
+    uint8_t discard, seen, inRange, previousClip, clip, stall, badShape, lightStall;
+    uint8_t wholeRail, lightCap, undoLight;
 } KS_OLA_ChannelContext;
 static KS_OLA_ChannelContext s_stChannel[2];
 
 static int limit(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
 static int magnitude(int x) { return x < 0 ? -x : x; }
-static float absolute(float x) { return x < 0 ? -x : x; }
 static int mv(float v) { return v >= 0 && v <= 5 ? (int)(v*1000.0f + 0.5f) : -1; }
 
 void KS_OLA_Init(void)
@@ -105,8 +103,9 @@ static void rememberBest(KS_OLA_ChannelContext *c)
         if (c->clip) score+=512;
         if (c->wholeRail) score+=512;
     } else {
-        score=limit(WEAK_LIMIT+1-d->amplitude,0,WEAK_LIMIT+1);
-        if (c->clip) score+=4096;
+        /* 同一次增强始终使用相同评分基准，优先保留完整波形。 */
+        score=limit((int)(1.25f*d->minimumAmplitude+0.999f)-d->amplitude,0,32767);
+        if (c->clip) score+=32768;
     }
     if (!d->bestValid || score<d->bestScore) {
         d->bestValid=1;
@@ -138,7 +137,7 @@ static void measure(KS_OLA_ChannelContext *c, uint32_t now, int b, int p, int cl
     int noise = fine ? FINE_NOISE : ROUND_NOISE;
     int frames=fine ? FINE_FRAMES : ROUND_FRAMES;
     int amplitude = fine ? p-b : magnitude(p-b);
-    int ok = !clip && (fine ? d->fineAmplitude>WEAK_LIMIT
+    int ok = !clip && (fine ? d->fineAmplitude>=d->targetAmplitude
                            : roundMargin(b,p)>=ROUND_MARGIN && amplitude>=ROUND_AMP);
     d->base = b;
     d->peak = p;
@@ -231,9 +230,9 @@ static int point(const uint16_t *raw, int k, int reverse)
 }
 
 /* 误差链已完成双极性转换、基线校正、滤波和正反极性幅值计算。
- * 模型统一使用向上的色标，只有基线需要按极性翻转。验收使用原浮点幅值。 */
+ * 统一向上测量，输出偏移时再按极性换向。验收使用原浮点幅值。 */
 static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t now,
-                      float baseline, float amplitude)
+                      float baseline, float amplitude, float minimum)
 {
     KS_OLA_Debug *d=&c->d;
     int n=d->selection.width, edge=n/16, rev=d->selection.reverse;
@@ -244,6 +243,13 @@ static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t no
         stop(c,OLA_BAD_INPUT);
         return;
     }
+    if (!(minimum>0 && minimum<=FULL/1.25f)) { stop(c,OLA_BAD_INPUT); return; }
+    if (d->active && d->minimumAmplitude && d->minimumAmplitude!=minimum) {
+        stop(c,OLA_SELECTION_CHANGED);
+        return;
+    }
+    d->minimumAmplitude=minimum;
+    d->targetAmplitude=d->enhancing ? 1.25f*minimum : minimum;
     float normalized=rev ? FULL-baseline : baseline;
     int b=(int)(normalized+0.5f);
     int peak=limit((int)(normalized+amplitude+0.5f),b,FULL);
@@ -264,12 +270,17 @@ static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t no
     left/=edge; right/=edge;
     d->base=b; d->peak=peak; d->amplitude=peak>b ? peak-b : 0;
     d->width=0;
-    d->clipLow=(lo<=RAIL && low>=edge/2);
-    d->clipHigh=(maxRun>=2);
-    if (amplitude<MIN_MARK) {
-        fail(c,c->wholeRail ? OLA_NEED_COARSE : OLA_NO_MARK);
+    /* 优先恢复饱和端点。整门贴边时不能根据失真的半高线判定错门。 */
+    int clip = (b<=RAIL || low>=edge/2 ? CLIP_B : 0) |
+               (maxRun>=2 || peak>=FULL-RAIL ? CLIP_P : 0);
+    if (hi<=RAIL) clip=CLIP_B;
+    if (lo>=FULL-RAIL) clip=CLIP_P;
+    if (clip || d->restoring || (amplitude>=0 && amplitude<WEAK_FLOOR)) {
+        c->badShape=0;
+        measure(c,now,b,peak,clip);
         return;
     }
+    if (amplitude<0) { fail(c,OLA_NO_MARK); return; }
     /* 人工确认后忽略孤立的短噪声段，近邻缺口合并。多个有效段、跨门
      * 或两端背景不一致时暂停调整，连续三帧都异常才判错。 */
     int half=(peak+b)/2, first=-1, last=-1, segments=0;
@@ -285,13 +296,11 @@ static void fineFrame(KS_OLA_ChannelContext *c, const uint16_t *raw, uint32_t no
     if (segments!=1 || first<edge || last>=n-edge ||
         magnitude(left-right) > (peak-b)/4+FINE_NOISE) {
         d->stableCount=0;
-        if (++c->badShape>=FINE_FRAMES) fail(c,OLA_BAD_GATE);
+        if (++c->badShape>=BAD_SHAPE_FRAMES) fail(c,OLA_BAD_GATE);
         return;
     }
     c->badShape=0;
     d->width=last-first+1;
-    int clip = (b<=RAIL || low>=edge/2 ? CLIP_B : 0) |
-               (maxRun>=2 || peak>=FULL-RAIL ? CLIP_P : 0);
     measure(c,now,b,peak,clip);
 }
 
@@ -310,7 +319,7 @@ void KS_OLA_InputFine(const KS_OLA_FineInput *in)
             stop(c,OLA_BAD_GATE);
             continue;
         }
-        fineFrame(c,in->samples[ch]+s->gate*s->width,in->now,in->baseline[ch],in->amplitude[ch]);
+        fineFrame(c,in->samples[ch]+s->gate*s->width,in->now,in->baseline[ch],in->amplitude[ch],in->minimumAmplitude);
         if (!c->d.mode) c->d.state=OLA_IDLE;
     }
 }
@@ -409,141 +418,53 @@ static void coarse(KS_OLA_ChannelContext *c)
     schedule(c,OLA_LIGHT,pct>0 ? amount : -amount);
 }
 
-static void recover(KS_OLA_ChannelContext *c)
+/* 精调只关心已选门。达到套色门槛的完整色标不动，真正欠幅才锁定 125% 目标。 */
+static void enhance(KS_OLA_ChannelContext *c)
 {
     KS_OLA_Debug *d=&c->d;
-    int u=d->currentMv[0], b=d->base, rev=d->selection.reverse;
-    if (d->mode==OLA_COARSE) { coarse(c); return; }
-    d->modelMask=0;
-    c->returning=c->independent=c->probing=0;
+    int down=d->base, up=FULL-d->peak;
     int shift=0;
-    if (c->clip==CLIP_P && b>2*MARGIN) shift=-RECOVERY_MV;
-    if (c->clip==CLIP_B && d->peak<FULL-2*MARGIN) shift=RECOVERY_MV;
-    if (rev) shift=-shift;
-    if (shift && u+shift>=OFFSET_MIN && u+shift<=OFFSET_MAX) schedule(c,OLA_OFFSET,shift);
-    else schedule(c,OLA_LIGHT,-RECOVERY_MV);
-}
-
-static void identify(KS_OLA_ChannelContext *c)
-{
-    KS_OLA_Debug *d=&c->d;
-    int up=FULL-d->peak, down=d->base;
-    int sign=d->selection.reverse ? -1 : 1;
-    int action=d->state==OLA_IDENTIFY_LIGHT ? OLA_LIGHT : OLA_OFFSET;
-    int delta;
-    if (action==OLA_LIGHT) {
-        if (d->currentMv[1]>=LIGHT_MAX) { fail(c,OLA_LIMIT); return; }
-        delta=PROBE;
-    } else delta=sign*(up>down ? PROBE : -PROBE);
-    /* 微弱响应只允许有限次加大试探，方向始终由当前余量决定。 */
-    delta*=1+c->stall;
-    int v=d->currentMv[action-1];
-    if ((delta<0 && v<=(action==OLA_LIGHT ? LIGHT_MIN : OFFSET_MIN)) ||
-        (delta>0 && v>=(action==OLA_LIGHT ? LIGHT_MAX : OFFSET_MAX))) delta=-delta;
-    c->probing=1;
-    schedule(c,action,delta);
-}
-
-static void reidentify(KS_OLA_ChannelContext *c)
-{
-    KS_OLA_Debug *d=&c->d;
-    d->modelMask=0;
-    if (++d->retries>=MAX_RETRY) { fail(c,OLA_BAD_MODEL); return; }
-    c->independent=1;
-    c->mismatch=0;
-    d->state=OLA_IDENTIFY_OFFSET;
-}
-
-static void buildModel(KS_OLA_ChannelContext *c)
-{
-    KS_OLA_Debug *d=&c->d;
-    int offset=d->action==OLA_OFFSET;
-    int db=d->base-c->beforeB, dp=d->peak-c->beforeP;
-    float x=(float)db/d->deltaMv, y=(float)dp/d->deltaMv;
-    int sign=d->selection.reverse ? -1 : 1;
-    int valid=offset ? (x*sign>0 && y*sign>0) : (x<0 && y>0);
-    if (magnitude(db)+magnitude(dp)<MIN_RESPONSE) {
-        if (c->stall>=MAX_RETRY) fail(c,OLA_NO_RESPONSE);
-        else d->state=offset ? OLA_IDENTIFY_OFFSET : OLA_IDENTIFY_LIGHT;
+    if (c->undoLight) {
+        /* 上次增光触发截断，退回该步，减半后再决策。 */
+        c->undoLight=0;
+        schedule(c,OLA_LIGHT,-d->deltaMv);
         return;
     }
-    if (!valid) {
-        reidentify(c);
-        return;
-    }
-    if (!c->probing) {
-        float eb=absolute(db-(offset ? d->a : -d->b)*d->deltaMv);
-        float ep=absolute(dp-(offset ? d->c : d->d)*d->deltaMv);
-        if (eb+ep>FINE_NOISE+(magnitude(db)+magnitude(dp))*0.5f) {
-            if (++c->mismatch>=2) { reidentify(c); return; }
-        } else c->mismatch=0;
-    }
-    if (offset) { d->a=x; d->c=y; }
-    else { d->b=-x; d->d=y; }
-    d->modelMask |= d->action;
-    if (c->independent && c->probing) {
-        /* 独立重辨识：两次试调各自返回同一参考点。 */
-        c->returning=1;
-        schedule(c,d->action,-d->deltaMv);
-        return;
-    }
-    d->state=OLA_CHECK;
-}
-
-static int step(float v)
-{
-    if (v>MAX_STEP) return MAX_STEP;
-    if (v<-MAX_STEP) return -MAX_STEP;
-    return (int)(v+(v<0 ? -0.5f : 0.5f));
-}
-
-static void calculate(KS_OLA_ChannelContext *c)
-{
-    KS_OLA_Debug *d=&c->d;
-    /* 已超过门槛的完整波形在 CHECK 提前结束。3000 仅用于增强量的计算。 */
-    float dv=(AIM-d->fineAmplitude)/(d->b+d->d);
-    float b=d->base-d->b*dv;
-    float p=d->peak+d->d*dv;
-    d->planLightMv=dv;
-    d->planOffsetMv=0;
-    c->probing=c->independent=0;
-    if (b>=MARGIN && p<=FULL-MARGIN) {
-        int delta=step(dv);
-        schedule(c,OLA_LIGHT,delta ? delta : 1);
-        return;
-    }
-    if (!(d->modelMask & OLA_OFFSET)) { d->state=OLA_IDENTIFY_OFFSET; return; }
-    float det=d->a*d->d+d->b*d->c;
-    float norm=(absolute(d->a)+absolute(d->c))*(d->b+d->d);
-    if (absolute(det)<=0.02f*norm) { reidentify(c); return; }
-    /* 将目标端点移入安全区，两端都留出量化余量。 */
-    int targetB=limit((int)b,2*MARGIN,FULL-2*MARGIN-AIM);
-    float eb=(float)(targetB-d->base), ep=(float)(targetB+AIM-d->peak);
-    d->planOffsetMv=(d->d*eb+d->b*ep)/det;
-    d->planLightMv=(d->a*ep-d->c*eb)/det;
-    /* 比较两个中间落点。越界就同比缩小，执行一步后重新实测。 */
-    int best=OLA_NONE, delta=0;
-    float score=-1;
-    for (float scale=1; scale>=1.0f/128; scale*=0.5f) {
-        for (int k=0; k<2; ++k) {
-            int v=d->currentMv[k];
-            float request=k ? d->planLightMv : d->planOffsetMv;
-            float other=k ? d->planOffsetMv : d->planLightMv;
-            /* 另一轴尚有整步时，忽略半步舍入产生的来回 1 mV。 */
-            if (absolute(request)<1.0f && absolute(other)>=1.0f) continue;
-            int du=step(request*scale);
-            du=limit(v+du,k ? LIGHT_MIN : OFFSET_MIN,k ? LIGHT_MAX : OFFSET_MAX)-v;
-            if (!du) continue;
-            float b=d->base+(k ? -d->b : d->a)*du;
-            float p=d->peak+(k ? d->d : d->c)*du;
-            float room=b<FULL-p ? b : FULL-p;
-            if (room>=MARGIN && p>b+MIN_MARK && room>score) {
-                best=k+1; delta=du; score=room;
-            }
+    if (c->clip) {
+        int allLow=d->rawMax<=RAIL, allHigh=d->rawMin>=FULL-RAIL;
+        if (allLow || allHigh) {
+            schedule(c,OLA_OFFSET,allLow ? 100 : -100);
+            return;
         }
-        if (best) { schedule(c,best,delta); return; }
+        if (c->clip==CLIP_B && up>=MARGIN) shift=50;
+        else if (c->clip==CLIP_P && down>=MARGIN) shift=-50;
+        else {
+            schedule(c,OLA_LIGHT,c->clip==(CLIP_B|CLIP_P) ? -100 : -50);
+            return;
+        }
+    } else {
+        if (!d->enhancing) {
+            d->enhancing=1;
+            d->targetAmplitude=1.25f*d->minimumAmplitude;
+        }
+        if (down<MARGIN) shift=down<NEAR_EDGE ? 50 : 20;
+        else if (up<MARGIN) shift=up<NEAR_EDGE ? -50 : -20;
+        else {
+            float ratio=d->fineAmplitude/d->targetAmplitude;
+            int step=ratio<0.25f ? 100 : ratio<0.50f ? 80 :
+                     ratio<0.75f ? 50 : ratio<0.90f ? 30 : 15;
+            /* 可能是空门。最多三次受限增光，未见可辨认波形就回退。 */
+            if (d->fineAmplitude<WEAK_FLOOR) {
+                if (d->weakTrials>=WEAK_TRIALS) { fail(c,OLA_NO_MARK); return; }
+                ++d->weakTrials;
+                step=20;
+            }
+            if (c->lightCap && step>c->lightCap) step=c->lightCap;
+            schedule(c,OLA_LIGHT,step);
+            return;
+        }
     }
-    fail(c,OLA_LIMIT);
+    schedule(c,OLA_OFFSET,d->selection.reverse ? -shift : shift);
 }
 
 static void verify(KS_OLA_ChannelContext *c)
@@ -566,13 +487,21 @@ static void verify(KS_OLA_ChannelContext *c)
         } else c->stall=0;
         return;
     }
-    int amount=magnitude(d->base-c->beforeB)+magnitude(d->peak-c->beforeP);
-    if (amount<MIN_RESPONSE) {
-        if (++c->stall>=MAX_STALL) { fail(c,OLA_NO_RESPONSE); return; }
+    if (d->action==OLA_LIGHT && d->deltaMv>0 && !c->previousClip) {
+        if (c->clip) {
+            if (d->deltaMv<=1) { fail(c,OLA_LIMIT); return; }
+            c->lightCap=(uint8_t)(d->deltaMv/2);
+            c->undoLight=1;
+            return;
+        }
+        /* 只有幅值增长才算增光有效，基线平移不计入。 */
+        if (d->fineAmplitude-(c->beforeP-c->beforeB)<MIN_RESPONSE) {
+            if (++c->lightStall>=MAX_STALL) fail(c,OLA_NO_RESPONSE);
+        } else c->lightStall=0;
+    } else if (c->previousClip==c->clip && !saturatedDimming(c,d->action,d->deltaMv) &&
+               magnitude(d->base-c->beforeB)+magnitude(d->peak-c->beforeP)<MIN_RESPONSE) {
+        if (++c->stall>=MAX_STALL) fail(c,OLA_NO_RESPONSE);
     } else c->stall=0;
-    if (c->clip || c->previousClip) return;
-    if (c->returning) { c->returning=0; return; }
-    d->state=OLA_BUILD_MODEL;
 }
 
 static void advance(KS_OLA_ChannelContext *c, uint32_t now, KS_OLA_ControlOutput *out, int ch)
@@ -591,17 +520,12 @@ static void advance(KS_OLA_ChannelContext *c, uint32_t now, KS_OLA_ControlOutput
         break;
     case OLA_CHECK:
         if (c->inRange) stop(c,OLA_OK);
-        else if (d->mode==OLA_COARSE || c->clip) d->state=OLA_RECOVER;
-        else if (d->modelMask & OLA_LIGHT) d->state=OLA_CALCULATE;
-        else if (!d->modelMask && (d->base<2*MARGIN || d->peak>FULL-2*MARGIN))
-            d->state=OLA_IDENTIFY_OFFSET;
-        else d->state=OLA_IDENTIFY_LIGHT;
+        else d->state=OLA_RECOVER;
         break;
-    case OLA_RECOVER: recover(c); break;
-    case OLA_IDENTIFY_LIGHT:
-    case OLA_IDENTIFY_OFFSET: identify(c); break;
-    case OLA_BUILD_MODEL: buildModel(c); break;
-    case OLA_CALCULATE: calculate(c); break;
+    case OLA_RECOVER:
+        if (d->mode==OLA_COARSE) coarse(c);
+        else enhance(c);
+        break;
     case OLA_APPLY:
         out->action[ch]=d->action;
         out->volts[ch]=c->target/1000.0f;
@@ -819,12 +743,13 @@ void KS_OLA_OnRoundReady(const StGlobalParam *p)
 
 void KS_OLA_OnRegistration(const StGlobalParam *p, const StCalcParam_Out *result,
                            const uint16_t *t1, const uint16_t *t2, unsigned gate1, unsigned gate2,
-                           int fineFlag, int calculated)
+                           int fineFlag, int calculated, float minimumAmplitude)
 {
     if (!g_byOLA_Enable || fineFlag!=1 || calculated<=0) return;
     int n=p->iGateWidthFinePt_Act;
     KS_OLA_FineInput frame={
         .now=now(), .sequence=++port.fineSeq, .samples={t1,t2},
+        .minimumAmplitude=minimumAmplitude,
         .length=(n>0 && (unsigned)n<=sizeof p->auiFSDataT1/sizeof(uint16_t)) ? n : 0,
         .gate={gate1<2 ? gate1 : 2, gate2<2 ? gate2 : 2}
     };
@@ -985,6 +910,7 @@ void KS_OLA_OnHmi(uint8_t write, const StGlobalParam *p, struct tagVisuCommData 
     port.syncOutput=0;
     rw->byOLA_Enable=g_byOLA_Enable;
     rw->byOLA_Command=0;
+    wo->wOLA_SmallSignalMask=KS_SMALL_SIGNAL_MASK(p->dwFlag_Ctl);
     wo->byOLA_Status=KsOlaStatus(port.hmiEnabled);
     port.hmiEnabled=g_byOLA_Enable;
     for (int i=0;i<2;++i) {

@@ -387,7 +387,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 			}
             KS_OLA_OnRegistration(i_pstStGlobalParam, &stStCalcParam_Out,
                                   i_puiFineData1, i_puiFineData2, index_t1, index_t2,
-                                  i_iFineSampleFlag, iCalcResult);
+                                  i_iFineSampleFlag, iCalcResult, stStCalcParam_In.i_lrMinimumLimitSampVal);
 			i_pstStGlobalParam->aiVerror_Gate[0]= stStCalcParam_Out.aiVerror_Gate[0];
 			i_pstStGlobalParam->aiVerror_Gate[1]= stStCalcParam_Out.aiVerror_Gate[1];
 			i_pstStGlobalParam->aiHerror_Gate[0]= stStCalcParam_Out.aiHerror_Gate[0];

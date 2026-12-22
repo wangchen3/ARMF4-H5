@@ -16,8 +16,7 @@ enum { OLA_IDLE_CMD, OLA_COARSE, OLA_FINE, OLA_CANCEL, OLA_GATE_EDIT };
 enum { OLA_NONE, OLA_OFFSET, OLA_LIGHT };
 typedef enum {
     OLA_IDLE, OLA_INIT, OLA_SAMPLE, OLA_CHECK, OLA_RECOVER,
-    OLA_IDENTIFY_OFFSET, OLA_IDENTIFY_LIGHT, OLA_BUILD_MODEL, OLA_CALCULATE,
-    OLA_APPLY, OLA_WAIT_APPLY, OLA_WAIT_STABLE, OLA_VERIFY, OLA_DONE, OLA_ERROR,
+    OLA_APPLY = 9, /* preserve debugger state numbers */ OLA_WAIT_APPLY, OLA_WAIT_STABLE, OLA_VERIFY, OLA_DONE, OLA_ERROR,
     OLA_RESTORE, OLA_SKIPPED, OLA_GATE_EDITED
 } KS_OLA_State;
 typedef enum {
@@ -59,6 +58,7 @@ typedef struct {
     const uint16_t *samples[2]; /* unfiltered, already converted to unsigned, gates concatenated */
     uint16_t length; /* valid words per channel, bounded by array capacity */
     uint8_t gate[2];     /* selected zero-based gate for each channel */
+    float minimumAmplitude; /* active small-signal threshold from registration */
     float baseline[2], amplitude[2]; /* same-frame registration results in ADC counts */
 } KS_OLA_FineInput;
 typedef struct {
@@ -71,7 +71,7 @@ typedef struct {
     KS_OLA_State state;
     KS_OLA_Error error;
     KS_OLA_Selection selection;
-    uint8_t mode, active, action, stableCount, steps, modelMask, retries;
+    uint8_t mode, active, action, stableCount, steps, enhancing, weakTrials;
     /* Coarse: supplied baseline, dominant extremum, absolute excursion. Fine: normalized background, peak, amplitude. */
     uint16_t base, peak, amplitude, rawMin, rawMax, width;
     float fineBase, fineAmplitude; /* original registration values, before polarity conversion / rounding */
@@ -84,7 +84,7 @@ typedef struct {
     uint16_t lowCount, highCount; /* physical rail hits */
     uint8_t clipLow, clipHigh;    /* normalized background and mark */
     int16_t initialMv[2], currentMv[2], appliedMv, deltaMv;
-    float a, b, c, d, planOffsetMv, planLightMv;
+    float minimumAmplitude, targetAmplitude; /* threshold and current acceptance level */
     uint32_t sequence, t_request, t_write, t_stable, settleTicks;
 } KS_OLA_Debug;
 
@@ -114,7 +114,7 @@ void KS_OLA_OnRoundChannel(const StGlobalParam *p, unsigned id, unsigned rgb,
 void KS_OLA_OnRoundReady(const StGlobalParam *p);
 void KS_OLA_OnRegistration(const StGlobalParam *p, const StCalcParam_Out *result,
                            const uint16_t *t1, const uint16_t *t2, unsigned gate1, unsigned gate2,
-                           int fineFlag, int calculated);
+                           int fineFlag, int calculated, float minimumAmplitude);
 void KS_OLA_Run(uint8_t online, StGlobalParam *p, uint8_t useV2, volatile uint16_t *period,
                 volatile uint16_t *stable, volatile uint32_t *elapsed);
 void KS_OLA_OnDac(uint8_t channel, uint8_t action, uint16_t code, int16_t result);
