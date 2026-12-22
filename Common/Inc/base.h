@@ -80,6 +80,7 @@
 /*@AI liu.yt.AI/2026.10.13.172500/参考moonboxpro同步版本号命名规则：火眼产品位保持3，架构位改为F4/H5兼容架构2。 */
 /*@AI liu.yt.AI/2026.10.16.175712/升级芯片不匹配时数码管站号500ms亮/500ms灭持续闪烁。 */
 
+//Yang.zj 2026.12.22.174126 色标宽度取数适配双波门纵顺(通道0137/0155/0156)
 //ProSampleV2对齐老架构:误差双路上传+宽度上报+横向补偿守卫@2026.12.22
 //1.KS_FB_UpdateAxisParam: aiVerror_Gate/aiHerror_Gate槽位语义固定([0]=前一色,[1]=跟一色)且双槽每拍刷新:
 //  当前模式槽取本链主出(iErrValueRaw),另一模式槽取对侧链交叉出(iErrValueRaw__);
@@ -92,7 +93,8 @@
 //  口径注释:老架构报第一个波门(第一色)宽度,V2报当前色Cur_V宽度(通道路由:顺/单标T1、逆序T2),两架构此值不可直接对比
 //4.KSCalcErrByDataInf: 梯形补偿系数守卫由"markVLen||markHLen!=0"(或)改为老架构calcerr.c:588三条件
 //  (非LINE且markHLen、markVLen均非0)——修复markVLen==0时除零产生inf污染横向误差、markHLen==0时系数0错误钳0
-#define DWVERSION 3226122210
+#define DWVERSION 3226122217
+//#define DWVERSION 3226122210
 //#define DWVERSION 3226122118
 // 添加适配最新月光宝盒PRO的极性处理
 // 最新波形补全ARM

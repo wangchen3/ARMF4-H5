@@ -406,9 +406,11 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 			else if(stStCalcParam_In.i_iMarkArrangeId == MARK_ARRANGE_VREV || stStCalcParam_In.i_iMarkArrangeId ==MARK_ARRANGE_HREV){
 				index_T = 1; // 逆序用T2
 			}
-			i_pstStGlobalParam->WaveWidth = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrWidthOfThresholdLevel[index_T][0] * stStCalcParam_In.i_rSysPrecision;
-			i_pstStGlobalParam->WaveWidth_T1 = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrWidthOfThresholdLevel[0][0] * stStCalcParam_In.i_rSysPrecision;
-			i_pstStGlobalParam->WaveWidth_T2 = stStCalcParam_Out.astStSignalParsingGroupDetail[0].alrWidthOfThresholdLevel[1][0] * stStCalcParam_In.i_rSysPrecision;
+			//Yang.zj 2026.12.22.174126 双波门纵顺时跟前一色的T1/T2在第1组，其余都在第0组
+			i_pstStGlobalParam->WaveWidth_T1 = stStCalcParam_Out.astStSignalParsingGroupDetail[(i_pstStGlobalParam->xFlag_Gate_Double && stStCalcParam_In.i_iMarkArrangeId == MARK_ARRANGE_VFOR) ? 1 : 0].alrWidthOfThresholdLevel[0][0] * stStCalcParam_In.i_rSysPrecision;
+			i_pstStGlobalParam->WaveWidth_T2 = stStCalcParam_Out.astStSignalParsingGroupDetail[(i_pstStGlobalParam->xFlag_Gate_Double && stStCalcParam_In.i_iMarkArrangeId == MARK_ARRANGE_VFOR) ? 1 : 0].alrWidthOfThresholdLevel[1][0] * stStCalcParam_In.i_rSysPrecision;
+			//Yang.zj 2026.12.22.174126 顺序/横顺/单标记取T1，逆序/横逆取T2
+			i_pstStGlobalParam->WaveWidth = index_T ? i_pstStGlobalParam->WaveWidth_T2 : i_pstStGlobalParam->WaveWidth_T1;
 		}
 		}
 
