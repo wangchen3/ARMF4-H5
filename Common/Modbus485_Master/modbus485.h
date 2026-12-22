@@ -277,7 +277,10 @@ typedef struct tagDynaData_WO_485_Ex
 	uint16_t uiErrJitter_Xi;  // 0159 主站参考跳动 ξ × 1000
 	uint16_t wOLA_Error_T1;   // 0160 T1 自调故障码 (KS_OLA_Error)
 	uint16_t wOLA_Error_T2;   // 0161 T2 自调故障码 (KS_OLA_Error)
-	uint16_t aRsv_HignComm[79];//预留
+	uint16_t uiWidth_SideC;//(通道0162)系统设置色标高度传输，用于色标检测宽度
+	uint16_t wMarkTypeId;//(通道0163)色标类型传输，供人机判断宽度
+	uint16_t aRsv_HignComm[77];//预留
+	//Yang.zj 2026.12.22.095418 uiWidth_SideC/wMarkTypeId|79->77
 	//2026.12.14.205406 byOLA_Status|87->86
 	//2026.12.07.154000 置信度显示三字 wConfPack/wConfCk/wConfQn|90->87
 	//2026.11.18.171900 wHwId_FiberMove|91->90

@@ -3214,6 +3214,8 @@ void KS_SetData_485(
 	// 2026.12.19.230921 通讯的人机信息波形宽度显示
 	i_pstVisuCommData->dynaData_WO_Ex.WaveWidth_T1_485=(uint16_t)(i_pstStGlobalParam->WaveWidth_T1*100);
 	i_pstVisuCommData->dynaData_WO_Ex.WaveWidth_T2_485=(uint16_t)(i_pstStGlobalParam->WaveWidth_T2*100);
+	i_pstVisuCommData->dynaData_WO_Ex.uiWidth_SideC=(uint16_t)(i_pstStGlobalParam->byTriMark_SideC*10);
+	i_pstVisuCommData->dynaData_WO_Ex.wMarkTypeId=(uint16_t)(i_pstStGlobalParam->byMarkTypeId);
 	//Yang.zj 2026.12.20.161440 人机"波形信息集合"后两行显示字(通道0157/0158/0159, 均为只写区)
 	/*@Yang.zj 2026.12.20.161440//误差跳动丝(通道0159): 波形补全开关(dwFlag_Ctl.16, 主站按物理轴下发)关→0;
 	 *开→主站95号包下发的参考跳动ξ(丝, 即融合权重w=(ξ/LocalJump)²+0.1122里的ξ, KS_PhaseFusionParams()->RefSilk)×1000,
