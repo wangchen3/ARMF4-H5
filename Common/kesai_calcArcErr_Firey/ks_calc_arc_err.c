@@ -1552,7 +1552,11 @@ int16_t KSCalcErrByDataInf(
 	if (uId_Follow == 0) iRtn = ARC_ERR_FOLLOWID;
 
 	//传入补偿参数
-	if (pstArcMarkParam->markVLen || pstArcMarkParam->markHLen != 0)//传入补偿参数
+	//2026.12.22 对齐老架构calcerr.c:588的三条件守卫(色标非LINE且markHLen/markVLen均非0才补偿):
+	//旧条件"markVLen || markHLen != 0"是或关系——markHLen!=0且markVLen==0时除零产生inf/NaN污染横向误差,
+	//markHLen==0且markVLen!=0时系数=0把横向误差错误钳0;老架构这两种配置下均不补偿(等效系数1,报原始宽度差)
+	if (pstArcMarkParam->uMarkType != MARK_TYPE_LINE &&
+		pstArcMarkParam->markHLen != 0 && pstArcMarkParam->markVLen != 0)
 	{
 		pstArcMarkInf_Cur->horizontal_comp_ratio =
 			(float)pstArcMarkParam->markHLen / (float)pstArcMarkParam->markVLen;

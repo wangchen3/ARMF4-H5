@@ -80,8 +80,21 @@
 /*@AI liu.yt.AI/2026.10.13.172500/参考moonboxpro同步版本号命名规则：火眼产品位保持3，架构位改为F4/H5兼容架构2。 */
 /*@AI liu.yt.AI/2026.10.16.175712/升级芯片不匹配时数码管站号500ms亮/500ms灭持续闪烁。 */
 
+//ProSampleV2对齐老架构:误差双路上传+宽度上报+横向补偿守卫@2026.12.22
+//1.KS_FB_UpdateAxisParam: aiVerror_Gate/aiHerror_Gate槽位语义固定([0]=前一色,[1]=跟一色)且双槽每拍刷新:
+//  当前模式槽取本链主出(iErrValueRaw),另一模式槽取对侧链交叉出(iErrValueRaw__);
+//  V/H跟踪模式一致时(现网无此工况)另一路按丢失处理,防止把单链重复值当另一路发出
+//2.KS_FB_DealPduResult: iErr_V_Raw/iErr_H_Raw=当前模式那路, iErr_V_Raw_1/iErr_H_Raw_1=另一路(if/else镜像,
+//  对齐2026.09.15 xi.hy的老架构改动);丢失时只写Raw(另一路保留上一拍值),横向开关关闭时只清Raw——均对齐老架构
+//3.KS_FB_GetMarkWidthMm: 恒取50%档原始阈值切割宽度(老架构alrWidthOfThresholdLevel[index_T][0]行为),
+//  该档前后沿没找全时如实报0不降档,不再用uScopeLevelId取误差实际用的档(1基索引错位bug一并消除);
+//  KS_FB_DealWaveWidth: OMK时改读Follow_V(OMK路径Cur_V的afWidth未被解析恒0)
+//  口径注释:老架构报第一个波门(第一色)宽度,V2报当前色Cur_V宽度(通道路由:顺/单标T1、逆序T2),两架构此值不可直接对比
+//4.KSCalcErrByDataInf: 梯形补偿系数守卫由"markVLen||markHLen!=0"(或)改为老架构calcerr.c:588三条件
+//  (非LINE且markHLen、markVLen均非0)——修复markVLen==0时除零产生inf污染横向误差、markHLen==0时系数0错误钳0
+#define DWVERSION 3226122210
+//#define DWVERSION 3226122118
 // 添加适配最新月光宝盒PRO的极性处理
-#define DWVERSION 3226122118
 // 最新波形补全ARM
 //#define DWVERSION 3226121719
 //#define DWVERSION 3226120819

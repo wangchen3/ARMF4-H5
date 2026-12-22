@@ -110,11 +110,14 @@ static void KS_FB_DealBipolarSignal(uint16_t* i_puiFineData1, uint16_t* i_puiFin
  * @param  pstArcMarkInf_Use: 色标信息结构体
  * @param  rSysPrecision: 系统精度系数
  * @return 色标物理宽度
- * @note   多级容错：优先补偿宽度→原始宽度→默认宽度
+ * @note   2026.12.22 对齐老架构KS_FB_ProSample.c:345的行为:
+ *         老架构恒取50%档阈值切割宽度(alrWidthOfThresholdLevel[index_T][0]的[0]档),
+ *         该档前后沿没找全时宽度为0(每帧先清零,双沿都有效才写入),不做降档回退;
+ *         通道路由由标记自身决定(Cur_V:顺/单标=T1、逆序=T2,同老架构index_T规则)。
+ *         历史版本曾按uScopeLevelId取误差实际使用的档并回退50%档——与老架构降档行为不一致,已改回。
  */
 static float KS_FB_GetMarkWidthMm(ArcMarkInf* pstArcMarkInf_Use, float rSysPrecision)
 {
-	uint8_t byScopeLevelId;
 	float rWaveWidth;
 
 	if (pstArcMarkInf_Use == NULL || rSysPrecision <= 0.0f)
@@ -122,27 +125,8 @@ static float KS_FB_GetMarkWidthMm(ArcMarkInf* pstArcMarkInf_Use, float rSysPreci
 		return 0.0f;
 	}
 
-	// 阈值等级容错处理
-	byScopeLevelId = pstArcMarkInf_Use->uScopeLevelId;
-	if (byScopeLevelId >= MAX_SCOPELEVEL_ARCMARK)
-	{
-		byScopeLevelId = 0;
-	}
-
-	// 多级宽度取值，保证数据有效性
-	rWaveWidth = pstArcMarkInf_Use->afWidthComp[byScopeLevelId];
-	if (rWaveWidth <= 0.0f)
-	{
-		rWaveWidth = pstArcMarkInf_Use->afWidth[byScopeLevelId];
-	}
-	if (rWaveWidth <= 0.0f)
-	{
-		rWaveWidth = pstArcMarkInf_Use->afWidthComp[0];
-	}
-	if (rWaveWidth <= 0.0f)
-	{
-		rWaveWidth = pstArcMarkInf_Use->afWidth[0];
-	}
+	// 恒取50%档原始阈值切割宽度@该档前后沿没找全时afWidth[0]为0,如实报0,不降档
+	rWaveWidth = pstArcMarkInf_Use->afWidth[0];
 	// 转换为丝
 	return rWaveWidth * rSysPrecision;
 }
@@ -196,28 +180,55 @@ static void KS_FB_UpdateAxisParam(
 	i_pstStGlobalParam->arBase_use[1] = lrBase_Use_T2;
  
 
-        // 当前拍得到的原始误差：方向语义
-	{
-		int16_t iVErrRaw = pstArcErrInf_V->iErrValueRaw; // 纵向原始误差
-		int16_t iHErrRaw = pstArcErrInf_H->iErrValueRaw; // 横向原始误差
-		// 纵向：按跟踪模式映射到前色/任意色槽位
-		if (xFlag_Follow_Other_V)
-		{
-			i_pstStGlobalParam->aiVerror_Gate[1] = iVErrRaw;//跟踪任意色原始误差
-		}
-		else
-		{
-			i_pstStGlobalParam->aiVerror_Gate[0] = iVErrRaw;//跟踪前一色原始误差
-		}
-		// 横向：按跟踪模式映射到前色/任意色槽位
-		if (xFlag_Follow_Other_H)
-		{
-			i_pstStGlobalParam->aiHerror_Gate[1] = iHErrRaw;
-		}
-		else
-		{
-			i_pstStGlobalParam->aiHerror_Gate[0] = iHErrRaw;
-		}
+        // 当前拍得到的原始误差：槽位语义固定，双槽每拍都刷新
+        // aiVerror_Gate/aiHerror_Gate 槽位语义与老架构KS_FB_ProSample一致(base.h注释)：
+        //   [0]=跟前一色原始误差，[1]=跟任意色(实际按跟一色算)原始误差，两槽均为本拍新鲜值。
+        // 数据来源(现网工况V/H跟踪模式必不同，KSCalcArcErr_VH走双链分支，四路误差每拍全算出)：
+        //   V链主出 = pstArcErrInf_V->iErrValueRaw           (当前V模式的纵向误差)
+        //   V链交叉 = pstArcErrInf_V->iErrValueRaw__          (V链按V模式路由时顺带算出的横向误差)
+        //   H链主出 = pstArcErrInf_H->iErrValueRaw           (当前H模式的横向误差)
+        //   H链交叉 = pstArcErrInf_H->iErrValueRaw__          (H链按H模式路由时顺带算出的纵向误差)
+        // 纵向两路：当前V模式那路取V链主出，另一路取H链交叉出的纵向误差；
+        // 横向两路：当前H模式那路取H链主出，另一路取V链交叉出的横向误差。
+        // 2026.12.19 对齐老架构：老架构每拍无条件算全两路、发送处if/else镜像，槽位恒新鲜；
+        //           旧V2只写当前模式一槽导致另一槽陈旧/永不算，主站Raw_1拿到的不是另一路误差。
+        {
+			int16_t iVErrRaw = pstArcErrInf_V->iErrValueRaw;   // V链主出：当前V模式纵向误差
+			int16_t iVErrRaw_Cross = pstArcErrInf_H->iErrValueRaw__;// H链交叉出：另一V模式纵向误差
+			int16_t iHErrRaw = pstArcErrInf_H->iErrValueRaw;   // H链主出：当前H模式横向误差
+			int16_t iHErrRaw_Cross = pstArcErrInf_V->iErrValueRaw__;// V链交叉出：另一H模式横向误差
+
+			//2026.12.19 模式相同兜底：V/H跟踪模式一致时KSCalcArcErr_VH走单链分支(xSameArcMark=TRUE)，
+			//只算当前模式一路，交叉字段存的是当前模式的重复值而非另一模式误差；
+			//该工况现网不存在，另一路按丢失处理，避免把重复值当另一路误差发出。
+			if (xFlag_Follow_Other_V == xFlag_Follow_Other_H)
+			{
+				iVErrRaw_Cross = ARC_ERR_LOST;
+				iHErrRaw_Cross = ARC_ERR_LOST;
+			}
+
+			// 纵向：按固定语义写双槽
+			if (xFlag_Follow_Other_V)//当前V模式=跟任意色(跟一色)
+			{
+				i_pstStGlobalParam->aiVerror_Gate[1] = iVErrRaw;      //跟一色槽=V链主出
+				i_pstStGlobalParam->aiVerror_Gate[0] = iVErrRaw_Cross;//前一色槽=H链交叉出
+			}
+			else//当前V模式=跟前一色
+			{
+				i_pstStGlobalParam->aiVerror_Gate[0] = iVErrRaw;      //前一色槽=V链主出
+				i_pstStGlobalParam->aiVerror_Gate[1] = iVErrRaw_Cross;//跟一色槽=H链交叉出
+			}
+			// 横向：按固定语义写双槽
+			if (xFlag_Follow_Other_H)//当前H模式=跟任意色(跟一色)
+			{
+				i_pstStGlobalParam->aiHerror_Gate[1] = iHErrRaw;      //跟一色槽=H链主出
+				i_pstStGlobalParam->aiHerror_Gate[0] = iHErrRaw_Cross;//前一色槽=V链交叉出
+			}
+			else//当前H模式=跟前一色
+			{
+				i_pstStGlobalParam->aiHerror_Gate[0] = iHErrRaw;      //前一色槽=H链主出
+				i_pstStGlobalParam->aiHerror_Gate[1] = iHErrRaw_Cross;//跟一色槽=V链交叉出
+			}
 	  }
 
 
@@ -282,7 +293,20 @@ static void KS_FB_DealWaveWidth(StGlobalParam* i_pstStGlobalParam, ArcErrParam* 
 	}
 
 	// 根据色标排列顺序选择使用的色标信息
+	// 2026.12.19 口径说明@与老架构KS_FB_ProSample.c:345的差异(有意保留,不改):
+	//   老架构固定报第一个波门(group[0])内的色标宽度@双波门纵顺下即第一色色标;
+	//   V2报当前色Cur_V自己的色标宽度(通道路由已按排列模式配好:顺/单标=T1、逆序=T2,
+	//   见ks_calc_arc_err.c路由表)——精调对象是当前色,当前色宽度更贴切,
+	//   但与V1数值不可直接对比@主站按"当前色宽度"语义消费。
+	//   注:OMK路径Cur_V未解析宽度恒0,OMK时改读Follow_V(下方的选择已处理)。
 	pstArcMarkInf_Use = pstArcMarkInf_Cur_V;
+	if (i_pstStGlobalParam->byMarkArrangeModal == MARK_ARRANGE_OMK)
+	{
+		// 2026.12.19 OMK修复:单标记路径KSCalcErrByDataInf_OMK只对Follow_V调用了KSGetMarkInf,
+		// Cur_V的afWidth从未被解析恒0,读它得到宽度恒0;
+		// OMK下Cur_V/Follow_V路由到同一段数据(都取第一个波门,T1),读Follow_V才是解析过的宽度。
+		pstArcMarkInf_Use = pstArcMarkInf_Follow_V;
+	}
 //	if (i_pstStGlobalParam->byMarkArrangeModal == MARK_ARRANGE_VREV || i_pstStGlobalParam->byMarkArrangeModal == MARK_ARRANGE_HREV)
 //	{
 //		pstArcMarkInf_Use = pstArcMarkInf_Follow_V;
@@ -338,8 +362,8 @@ static void KS_FB_DealPduResult(StParam_PDU_Up* i_pstStParam_PDU_Up, StGlobalPar
     // ===================== 纵向误差处理 =====================
     if (pstArcErrInf_V->iErrValueRaw == ARC_ERR_LOST)
     {
-        i_pstStParam_PDU_Up->iErr_V_Raw = ARC_ERR_LOST;//发送给主站iErr_V_Raw_1字段其实没有用到，这里先写上
-        i_pstStParam_PDU_Up->iErr_V_Raw_1 = ARC_ERR_LOST;
+        i_pstStParam_PDU_Up->iErr_V_Raw = ARC_ERR_LOST;//发送给主站
+        //2026.12.19 对齐老架构KS_FB_ProSample.c:369：丢失只写Raw，Raw_1保留上一拍值
         s_uiCount_ErrorLost++;
         //*i_piErr_V_ToHmi = (s_uiCount_ErrorLost >= 3) ? ARC_ERR_LOST : s_lastValidVErr;
         *i_piErr_V_ToHmi =ARC_ERR_LOST;//丢失立即上报@人机界面
@@ -348,19 +372,19 @@ static void KS_FB_DealPduResult(StParam_PDU_Up* i_pstStParam_PDU_Up, StGlobalPar
     {
         s_uiCount_ErrorLost = 0;
 
-        // 跟随老架构：主站最终显示值始终写到 iErr_V_Raw
-        if (xFlag_Follow_Other_V)
+        // 2026.12.19 对齐老架构KS_FB_ProSample.c:374-384(2026.09.15 xi.hy增加另一路上传)：
+        // iErr_V_Raw=当前模式那路，iErr_V_Raw_1=另一路(互为镜像)。
+        // aiVerror_Gate槽位语义固定([0]=前一色,[1]=跟一色)，两槽均为本拍新鲜值。
+        if (xFlag_Follow_Other_V)//纵向跟任意色(跟一色)
         {
-            i_pstStParam_PDU_Up->iErr_V_Raw = i_pstStGlobalParam->aiVerror_Gate[1];//aiVerror_Gate保存原始值给PDU
+            i_pstStParam_PDU_Up->iErr_V_Raw = i_pstStGlobalParam->aiVerror_Gate[1];//当前用:跟一色误差
+            i_pstStParam_PDU_Up->iErr_V_Raw_1 = i_pstStGlobalParam->aiVerror_Gate[0];//另一路:跟前一色误差
         }
-        else
+        else//纵向跟前一色
         {
-            i_pstStParam_PDU_Up->iErr_V_Raw = i_pstStGlobalParam->aiVerror_Gate[0];
+            i_pstStParam_PDU_Up->iErr_V_Raw = i_pstStGlobalParam->aiVerror_Gate[0];//当前用:跟前一色误差
+            i_pstStParam_PDU_Up->iErr_V_Raw_1 = i_pstStGlobalParam->aiVerror_Gate[1];//另一路:跟一色误差
         }
-
-        // 备用保留：任意色@iErr_V_Raw_1这个字段的意思是存储跟任意色误差，但是老架构这个字段没有用，前一色误差和任意色都存的是iErr_V_Raw，这里先写上
-        i_pstStParam_PDU_Up->iErr_V_Raw_1 = i_pstStGlobalParam->aiVerror_Gate[1];
-
 
         // HMI 使用叠加修正量后的误差
         *i_piErr_V_ToHmi = pstArcErrInf_V->iErrValue;
@@ -371,33 +395,32 @@ static void KS_FB_DealPduResult(StParam_PDU_Up* i_pstStParam_PDU_Up, StGlobalPar
     if (pstArcErrInf_H->iErrValueRaw == ARC_ERR_LOST)
     {
         i_pstStParam_PDU_Up->iErr_H_Raw = ARC_ERR_LOST;
-        i_pstStParam_PDU_Up->iErr_H_Raw_1 = ARC_ERR_LOST;
+        //2026.12.19 对齐老架构KS_FB_ProSample.c:393：丢失只写Raw，Raw_1保留上一拍值
         *i_piErr_H_ToHmi = ARC_ERR_LOST;
     }
     else
     {
-        // 跟随老架构：主站最终显示值始终写到 iErr_H_Raw
-        if (xFlag_Follow_Other_H)
+        // 2026.12.19 对齐老架构KS_FB_ProSample.c:398-408(2026.09.15 xi.hy增加另一路上传)：
+        // iErr_H_Raw=当前模式那路，iErr_H_Raw_1=另一路(互为镜像)。
+        if (xFlag_Follow_Other_H)//横向跟任意色(跟一色)
         {
-            i_pstStParam_PDU_Up->iErr_H_Raw = i_pstStGlobalParam->aiHerror_Gate[1];
+            i_pstStParam_PDU_Up->iErr_H_Raw = i_pstStGlobalParam->aiHerror_Gate[1];//当前用:跟一色误差
+            i_pstStParam_PDU_Up->iErr_H_Raw_1 = i_pstStGlobalParam->aiHerror_Gate[0];//另一路:跟前一色误差
         }
-        else
+        else//横向跟前一色
         {
-            i_pstStParam_PDU_Up->iErr_H_Raw = i_pstStGlobalParam->aiHerror_Gate[0];
+            i_pstStParam_PDU_Up->iErr_H_Raw = i_pstStGlobalParam->aiHerror_Gate[0];//当前用:跟前一色误差
+            i_pstStParam_PDU_Up->iErr_H_Raw_1 = i_pstStGlobalParam->aiHerror_Gate[1];//另一路:跟一色误差
         }
-
-        // 备用保留：任意色
-        i_pstStParam_PDU_Up->iErr_H_Raw_1 = i_pstStGlobalParam->aiHerror_Gate[1];
 
         // HMI 使用叠加修正量后的误差
         *i_piErr_H_ToHmi = pstArcErrInf_H->iErrValue;
     }
 
-    // 横向功能关闭：主站和HMI都清零
+    // 横向功能关闭：对齐老架构KS_FB_ProSample.c:415-420，只清当前用的Raw和人机值，Raw_1不动
     if (xFlag_HorEn == 0)
     {
         i_pstStParam_PDU_Up->iErr_H_Raw = 0;
-        i_pstStParam_PDU_Up->iErr_H_Raw_1 = 0;
         *i_piErr_H_ToHmi = 0;
     }
 }
