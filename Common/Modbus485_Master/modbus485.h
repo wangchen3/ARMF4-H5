@@ -277,8 +277,8 @@ typedef struct tagDynaData_WO_485_Ex
 	uint16_t uiErrJitter_Xi;  // 0159 主站参考跳动 ξ × 1000
 	uint16_t wOLA_Error_T1;   // 0160 T1 自调故障码 (KS_OLA_Error)
 	uint16_t wOLA_Error_T2;   // 0161 T2 自调故障码 (KS_OLA_Error)
-	uint16_t wReserved162;    // 0162 已占用，保留原有数据
-	uint16_t wReserved163;    // 0163 已占用，保留原有数据
+	uint16_t uiWidth_SideC;   // 0162 主站色标 SideC × 10
+	uint16_t wMarkTypeId;     // 0163 主站色标类型
 	uint16_t wOLA_SmallSignalMask; // 0164 主站小信号 bit0=T1 bit1=T2
 	uint16_t aRsv_HignComm[76];//预留
 	//2026.12.14.205406 byOLA_Status|87->86

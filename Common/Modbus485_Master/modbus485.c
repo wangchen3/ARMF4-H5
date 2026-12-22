@@ -2689,8 +2689,8 @@ _Static_assert(offsetof(DynaData_WO_485_Ex, wConfPack_T2) == (158 - 121) * sizeo
 _Static_assert(offsetof(DynaData_WO_485_Ex, uiErrJitter_Xi) == (159 - 121) * sizeof(uint16_t), "Xi address");
 _Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T1) == (160 - 121) * sizeof(uint16_t), "OLA T1 error address");
 _Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_Error_T2) == (161 - 121) * sizeof(uint16_t), "OLA T2 error address");
-_Static_assert(offsetof(DynaData_WO_485_Ex, wReserved162) == (162 - 121) * sizeof(uint16_t), "485 WO 162");
-_Static_assert(offsetof(DynaData_WO_485_Ex, wReserved163) == (163 - 121) * sizeof(uint16_t), "485 WO 163");
+_Static_assert(offsetof(DynaData_WO_485_Ex, uiWidth_SideC) == (162 - 121) * sizeof(uint16_t), "SideC address");
+_Static_assert(offsetof(DynaData_WO_485_Ex, wMarkTypeId) == (163 - 121) * sizeof(uint16_t), "Mark type address");
 _Static_assert(offsetof(DynaData_WO_485_Ex, wOLA_SmallSignalMask) == (164 - 121) * sizeof(uint16_t), "485 WO 164");
 _Static_assert(offsetof(DynaData_WO_485_Ex, aRsv_HignComm) == (165 - 121) * sizeof(uint16_t), "485 WO 165");
 
@@ -3218,6 +3218,8 @@ void KS_SetData_485(
 	// 2026.12.19.230921 通讯的人机信息波形宽度显示
 	i_pstVisuCommData->dynaData_WO_Ex.WaveWidth_T1_485=(uint16_t)(i_pstStGlobalParam->WaveWidth_T1*100);
 	i_pstVisuCommData->dynaData_WO_Ex.WaveWidth_T2_485=(uint16_t)(i_pstStGlobalParam->WaveWidth_T2*100);
+	i_pstVisuCommData->dynaData_WO_Ex.uiWidth_SideC = (uint16_t)(i_pstStGlobalParam->byTriMark_SideC * 10);
+	i_pstVisuCommData->dynaData_WO_Ex.wMarkTypeId = i_pstStGlobalParam->byMarkTypeId;
 	//Yang.zj 2026.12.20.161440 人机"波形信息集合"后两行显示字(通道0157/0158/0159, 均为只写区)
 	/*@Yang.zj 2026.12.20.161440//误差跳动丝(通道0159): 波形补全开关(dwFlag_Ctl.16, 主站按物理轴下发)关→0;
 	 *开→主站95号包下发的参考跳动ξ(丝, 即融合权重w=(ξ/LocalJump)²+0.1122里的ξ, KS_PhaseFusionParams()->RefSilk)×1000,
