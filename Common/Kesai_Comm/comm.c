@@ -614,7 +614,10 @@ void KS_FB_FE_COMM_MASTER_INT(	StGlobalParam* i_pstStGlobalParam,
 				fPosUp = -32768.0f;
 			i_pstStParam_Mailbox_Input->iPosCur_FiberMove = (int16_t)fPosUp;
 		}
-		i_pstStParam_Mailbox_Input->iWidth_FindMarkCenter=(int16_t)(i_pstStGlobalParam->rWaveWidth*100.0);
+		//2026.12.22 密度法挪动量借用本邮箱字(主站 rWidth_FindMarkCenter): xFlag_ShiftValid=1(随PDU05 bit7上传)时放 点数-DENSITY_MAILBOX_BIAS(恒为负), 否则发原来的rWaveWidth(mm×100)
+		i_pstStParam_Mailbox_Input->iWidth_FindMarkCenter = i_pstStGlobalParam->xFlag_ShiftValid
+			? (int16_t)(i_pstStGlobalParam->nShiftToSparse - DENSITY_MAILBOX_BIAS)
+			: (int16_t)(i_pstStGlobalParam->rWaveWidth*100.0);
 		//2026.05.08.102319
 		i_pstStParam_Mailbox_Input->iStsSlave_FiberMove=i_pstStGlobalParam->iStsSlave_FiberMove;
 		//2026.05.28.183558
@@ -713,6 +716,7 @@ void KS_FB_FE_COMM_MASTER_INT(	StGlobalParam* i_pstStGlobalParam,
 			wTemp = SetBit(i_pstStGlobalParam->xFlag_FindCurDone,wTemp,2);//写入到第2bit
 			wTemp = SetBit(i_pstStGlobalParam->xFlag_GiveWaveWidth,wTemp,3);//宽度得到完成
 			wTemp = SetBit(i_pstStGlobalParam ->xFind_IDLE,wTemp,4);//当前状态机空闲
+			wTemp = SetBit(i_pstStGlobalParam->xFlag_ShiftValid,wTemp,7);//2026.12.22 密度法挪动量有效(主站看到本位才去读邮箱 rWidth_FindMarkCenter)
 			i_pstStPdu_Up_05->byFlag_CommFromSlave = wTemp;
 			i_pstStPdu_Up_05->byDetectedSignalCount = i_pstStGlobalParam->byDetectedSignalCount;
 			i_pstStPdu_Up_05->byMarkStep = i_pstStGlobalParam->byMarkStep;//当前全自动套印步骤
@@ -804,7 +808,10 @@ void KS_FB_FE_COMM_MASTER_INT_V2(	StGlobalParam* i_pstStGlobalParam,
 				fPosUp = -32768.0f;
 			i_pstStParam_Mailbox_Input->iPosCur_FiberMove = (int16_t)fPosUp;
 		}
-		i_pstStParam_Mailbox_Input->iWidth_FindMarkCenter=(int16_t)(i_pstStGlobalParam->rWaveWidth*100.0);
+		//2026.12.22 密度法挪动量借用本邮箱字(主站 rWidth_FindMarkCenter): xFlag_ShiftValid=1(随PDU05 bit7上传)时放 点数-DENSITY_MAILBOX_BIAS(恒为负), 否则发原来的rWaveWidth(mm×100)
+		i_pstStParam_Mailbox_Input->iWidth_FindMarkCenter = i_pstStGlobalParam->xFlag_ShiftValid
+			? (int16_t)(i_pstStGlobalParam->nShiftToSparse - DENSITY_MAILBOX_BIAS)
+			: (int16_t)(i_pstStGlobalParam->rWaveWidth*100.0);
 		//2026.05.08.102319
 		i_pstStParam_Mailbox_Input->iStsSlave_FiberMove=i_pstStGlobalParam->iStsSlave_FiberMove;
 		//2026.05.28.183558
@@ -919,6 +926,7 @@ void KS_FB_FE_COMM_MASTER_INT_V2(	StGlobalParam* i_pstStGlobalParam,
 			wTemp = SetBit(i_pstStGlobalParam->xFlag_FindCurDone,wTemp,2);//写入到第2bit
 			wTemp = SetBit(i_pstStGlobalParam->xFlag_GiveWaveWidth,wTemp,3);//宽度得到完成
 			wTemp = SetBit(i_pstStGlobalParam ->xFind_IDLE,wTemp,4);//当前状态机空闲
+			wTemp = SetBit(i_pstStGlobalParam->xFlag_ShiftValid,wTemp,7);//2026.12.22 密度法挪动量有效
 			pstStPdu_Up_05->byFlag_CommFromSlave = wTemp;
 			pstStPdu_Up_05->byDetectedSignalCount = i_pstStGlobalParam->byDetectedSignalCount;
 			pstStPdu_Up_05->byMarkStep = i_pstStGlobalParam->byMarkStep;//当前全自动套印步骤

@@ -453,6 +453,10 @@ typedef struct{
 
 #pragma pack(1)
 //全局数据结构
+/* 2026.12.22 密度法挪动量借用邮箱字 iWidth_FindMarkCenter(主站 rWidth_FindMarkCenter, 原来放标宽 mm×100 恒≥0):
+ * 放的是 点数-本偏置, 恒为负 (挪动量 ±2000 点 -> -12000~-8000), 主站读到负数就知道是挪动量, 加回本偏置就是点数 */
+#define DENSITY_MAILBOX_BIAS 10000
+
 typedef struct{
 	//设备参数
 	uint8_t xFlag_SlaveUseCmm_Pro;//从站使用月光宝盒PRO，TRUE:月光宝盒PRO；FALSE:月光宝盒
@@ -1010,6 +1014,8 @@ typedef struct{
 	float rWaveWidth; // 波形50%阈值切割宽度
 	float WaveWidth;
 	uint8_t xFlag_GiveWaveWidth; // 宽度有效信号，1为有效，0为无效
+	uint8_t xFlag_ShiftValid; // 2026.12.22 密度法挪动量有效(找前色报没找到时置1, 随PDU05 bit7上传; 从站回到第13步重找时清0)
+	int16_t nShiftToSparse; // 2026.12.22 密度法挪动量(点, 带符号折±2000); xFlag_ShiftValid=1 时 comm.c 用 (点数-DENSITY_MAILBOX_BIAS) 代替 rWaveWidth 组邮箱 iWidth_FindMarkCenter
 
 	uint8_t iDeviceType;//设备类型 0:凹印 1:柔印
 

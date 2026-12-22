@@ -56,6 +56,39 @@
 //#define PRINT_WARNING(...)
 //#endif
 
+/* ==================== 密度法挪动量(找混色报找不到 -> 主站快速对版 -> 重找一次, 20261222) ====================
+ * DENSITY_SHIFT = 1 : 找前色报没找到(第 18 步)第一次进入时, 用【最近一圈的信号列表】(只有起止点) +【本色模板】算一个挪动量(点),
+ *                     放 nShiftToSparse, 置 xFlag_ShiftValid. comm.c 把 xFlag_ShiftValid 放 PDU05 bit7 上传,
+ *                     邮箱字 iWidth_FindMarkCenter 放 (点数 - DENSITY_MAILBOX_BIAS) —— 恒为负, 和原来放标宽(mm×100, 恒≥0)区分.
+ *                     主站(总开关 wSwitchAutoFindSignal.7)读到后快速对版, 等 1 圈, bit4 置 1 让本步回 13 重找一次.
+ * DENSITY_SHIFT = 0 : 这段全部编掉, 第 18 步和原来一样.
+ * 改法: 改下面一行的默认值, 或在工程选项 C/C++ -> Define 里加 -DDENSITY_SHIFT=0. 编译期开关, 改后要重新编译、烧录.
+ *
+ * 算法 (只用信号的 nStart/nEnd, 一个 60 字节的局部数组, 没有 4000 点的数组):
+ *   别的信号 = 信号列表里不压在本色槽位(半径 + DENSITY_SLOT_PAD)上的 (前色标、更早颜色的标、旧标、毛刺一视同仁)
+ *   密集区 D = 本色 4 个槽位里, ±DENSITY_WIN 点内"别的信号"最多的那个槽位 (毛刺只算 1 个, 扎堆的才多; 一个都没有 = 没量)
+ *   稀疏区 S = 所有信号里"某信号终点 -> 下一个信号起点"最宽一段空白的中点 (毛刺把空白切两半, 最宽的那半照样选中)
+ *   挪动量 d = S - D (折到 ±2000): 把挤在密集区的本色槽位挪到稀疏区所需的位移; 料上的标相对挪 -d.
+ *             |d| < DENSITY_MIN_SHIFT 当没量.
+ *   12-21 数据 285 个共压圈: 挪后前色标压本色槽位 0.55 -> 0.00 个/圈 (零压叠 284/285).
+ * 坐标: 检测头跟着本机组版辊编码器采样, 本色标在这个坐标里不动, 快速对版挪的是料上的标; 下发符号由主站按 SIGN_PLATE_UM 换算 (上机核对).
+ * 开销: 4n + 4n + n×n 次整数运算 (n = 信号数 <= 30), 只算一次.
+ */
+#ifndef DENSITY_SHIFT
+	#define DENSITY_SHIFT 1              /* 1 = 开(默认); 0 = 关 */
+#endif
+#if DENSITY_SHIFT
+	#ifndef DENSITY_WIN
+		#define DENSITY_WIN 400           /* 数"密集"的窗口: 本色槽位 ±多少点内的别的信号算在旁边 (12-21: 100~600 都在 277~284/285, 400 最好) */
+	#endif
+	#ifndef DENSITY_MIN_SHIFT
+		#define DENSITY_MIN_SHIFT 50      /* 挪动量下限(点): 低于它不挪 (挪了也错不开) */
+	#endif
+	#ifndef DENSITY_SLOT_PAD
+		#define DENSITY_SLOT_PAD 3        /* 本色槽位两端各放宽的点数 */
+	#endif
+#endif
+
 #pragma pack(1)
 
 // ================== 类型定义 ==================

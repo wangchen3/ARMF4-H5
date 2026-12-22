@@ -2814,6 +2814,156 @@ static float KsColorMarkWidthCalculatebyRS(uint8_t xInclNegative10vSignal, uint8
 //#endif
 //
 //// 定义线段数量
+/* ==================== 密度法挪动量(找混色报找不到 -> 主站快速对版 -> 重找一次), 20261222 ====================
+ * 宏和默认值在 markDetection.h. 这里是:
+ *   1. 本段: nCalcOwnShiftToSparse()
+ *   2. nMainMatlabInterfaceFixed_New: 全自动复位/上升沿清; 第 18 步第一次进入时算一次 (用最近一圈的信号列表)
+ * 算法说明见 markDetection.h 该段开头的注释.
+ */
+#if DENSITY_SHIFT
+static short s_nOwnShiftToSparse = 0;                      /* 密度法挪动量(点, 折±2000); 第 18 步第一次进入时算一次 */
+static unsigned char s_byOwnShiftDone = 0;                 /* 这轮全自动里已经算过 */
+
+/* 环上两数之差 a-b, 折到 ±2000 内 */
+static short nDensDiff(short a, short b)
+{
+	short nD = (short)(a - b);
+	if (nD > MAX_ROUND_POINT / 2)
+	{
+		nD = (short)(nD - MAX_ROUND_POINT);
+	}
+	else if (nD < -(MAX_ROUND_POINT / 2))
+	{
+		nD = (short)(nD + MAX_ROUND_POINT);
+	}
+	return nD;
+}
+
+/* 点 nP 是否在环上区间 [nS, nE] 内 (nS > nE 表示跨 0) */
+static unsigned char bDensInRange(short nP, short nS, short nE)
+{
+	return (nS <= nE) ? ((nP >= nS && nP <= nE) ? 1 : 0) : ((nP >= nS || nP <= nE) ? 1 : 0);
+}
+
+/* 环上两区间 [nS1,nE1] / [nS2,nE2] 是否相交 (起止点都算在内; 四个值都在 0..3999) */
+static unsigned char bDensOverlap(short nS1, short nE1, short nS2, short nE2)
+{
+	return (bDensInRange(nS1, nS2, nE2) || bDensInRange(nE1, nS2, nE2) ||
+	        bDensInRange(nS2, nS1, nE1) || bDensInRange(nE2, nS1, nE1)) ? 1 : 0;
+}
+
+/**
+ * @brief 密度法: 一个密集区 + 一个稀疏区 -> 挪动量. 只用信号列表里的起止点.
+ * @param pstList  最近一圈的信号列表 (stDetector.stSignalList)
+ * @param pstTpl   本色模板 (stCurTemplate: anMidPoints / anRadii)
+ * @param cTriId   本色三角标在模板里的下标
+ * @param nTriPos  本色三角标位置 (点, 找本色成功时的 iCurLabelPos)
+ * @return 挪动量 (点, 折±2000, 非零) = 稀疏区 - 密集区: 把"周围别的信号最多的那个本色槽位"挪到"最宽一段空白的中点"所需的位移,
+ *         料上的标相对挪 -d. 0 = 没量 (找本色没成功过 / 本色槽位旁边没有别的信号 / 挪得太少) -> 主站按没量处理
+ */
+static short nCalcOwnShiftToSparse(const SignalListT *pstList, const MarkTemplateT *pstTpl,
+                                   signed char cTriId, short nTriPos)
+{
+	short anSlot[MARKTEMP_COUNT];                 /* 本色各槽位中心 */
+	short anOther[MAX_SIGNALS];                   /* 别的信号的中心 */
+	short nOff, nD, nS = 0, nGap, nBest = -1;
+	unsigned char byI, byK, byCnt, byOther = 0, byBestK = 0, byBestCnt = 0;
+
+	if (nTriPos < 0 || cTriId < 0 || cTriId >= (signed char)pstTpl->bySignalCount)
+	{
+		return 0;
+	}
+	byCnt = (pstTpl->bySignalCount > MARKTEMP_COUNT) ? MARKTEMP_COUNT : pstTpl->bySignalCount;
+	nOff = (short)(nTriPos - pstTpl->anMidPoints[cTriId]);
+	for (byK = 0; byK < byCnt; byK++)
+	{
+		anSlot[byK] = (short)(((long)pstTpl->anMidPoints[byK] + nOff + MAX_ROUND_POINT) % MAX_ROUND_POINT);
+	}
+
+	/* 1. 别的信号 = 不压在本色任一槽位 (半径 + PAD) 上的信号, 记下中心 (跨 0 的信号终点加一圈再取中点) */
+	for (byI = 0; byI < pstList->byCount && byI < MAX_SIGNALS; byI++)
+	{
+		const SignalInfoT *pstSig = &pstList->astSignals[byI];
+		if (!pstSig->bValid)
+		{
+			continue;
+		}
+		for (byK = 0; byK < byCnt; byK++)
+		{
+			short nR = (short)(pstTpl->anRadii[byK] + DENSITY_SLOT_PAD);
+			short nA = (short)((anSlot[byK] - nR + MAX_ROUND_POINT) % MAX_ROUND_POINT);
+			short nB = (short)((anSlot[byK] + nR) % MAX_ROUND_POINT);
+			if (bDensOverlap(pstSig->nStart, pstSig->nEnd, nA, nB))
+			{
+				break;
+			}
+		}
+		if (byK < byCnt)
+		{
+			continue;
+		}
+		anOther[byOther++] = (short)((((long)pstSig->nStart + pstSig->nEnd + (pstSig->nEnd < pstSig->nStart ? MAX_ROUND_POINT : 0)) / 2)
+		                            % MAX_ROUND_POINT);
+	}
+
+	/* 2. 密集区 D: ±DENSITY_WIN 点内别的信号最多的本色槽位 (并列取第一个) */
+	for (byK = 0; byK < byCnt; byK++)
+	{
+		unsigned char byN = 0;
+		for (byI = 0; byI < byOther; byI++)
+		{
+			nD = nDensDiff(anOther[byI], anSlot[byK]);
+			if (nD >= -DENSITY_WIN && nD <= DENSITY_WIN)
+			{
+				byN++;
+			}
+		}
+		if (byN > byBestCnt)
+		{
+			byBestCnt = byN;
+			byBestK = byK;
+		}
+	}
+	if (byBestCnt == 0)
+	{
+		return 0;                                   /* 本色槽位旁边没有别的信号: 没有拥挤, 没量 */
+	}
+
+	/* 3. 稀疏区 S: 某个信号终点 -> 其它信号起点 的最宽一段空白的中点 */
+	for (byI = 0; byI < pstList->byCount && byI < MAX_SIGNALS; byI++)
+	{
+		if (!pstList->astSignals[byI].bValid)
+		{
+			continue;
+		}
+		nGap = MAX_ROUND_POINT;
+		for (byK = 0; byK < pstList->byCount && byK < MAX_SIGNALS; byK++)
+		{
+			nD = (short)(((long)pstList->astSignals[byK].nStart - pstList->astSignals[byI].nEnd - 1 + MAX_ROUND_POINT) % MAX_ROUND_POINT);
+			if (byK != byI && pstList->astSignals[byK].bValid && nD < nGap)
+			{
+				nGap = nD;
+			}
+		}
+		if (nGap > nBest)
+		{
+			nBest = nGap;
+			nS = (short)((pstList->astSignals[byI].nEnd + 1 + nGap / 2) % MAX_ROUND_POINT);
+		}
+	}
+	if (nBest < 0)
+	{
+		return 0;
+	}
+	nD = nDensDiff(nS, anSlot[byBestK]);
+	if (nD >= -DENSITY_MIN_SHIFT && nD <= DENSITY_MIN_SHIFT)
+	{
+		return 0;                                   /* 挪得太少, 不要 (0 也在里面) */
+	}
+	return nD;
+}
+#endif
+
 /**
  * @brief 主MATLAB接口函数
  * @param pstInput MATLAB输入参数
@@ -2853,6 +3003,12 @@ int nMainMatlabInterfaceFixed_New(const MatlabInputT *pstInput, MatlabOutputT *p
 //		i_pstStGlobalParam->iPreLabelPos = -1;
 		byMarkStep = 0;
 		xFind_IDLE = 1;
+#if DENSITY_SHIFT
+		s_nOwnShiftToSparse = 0;
+		s_byOwnShiftDone = 0;
+		i_pstStGlobalParam->xFlag_ShiftValid = 0;
+		i_pstStGlobalParam->nShiftToSparse = 0;
+#endif
 	}
 	if (xPreFlag_AutoAdj_En == 0 && i_pstStGlobalParam->xFlag_AutoAdj_En == 1)
 	{
@@ -2864,6 +3020,12 @@ int nMainMatlabInterfaceFixed_New(const MatlabInputT *pstInput, MatlabOutputT *p
 		i_pstStGlobalParam->iCurLabelPos = -1;
 		i_pstStGlobalParam->xFlag_FindPreSuccess = 0;
 		i_pstStGlobalParam->iPreLabelPos = -1;
+#if DENSITY_SHIFT
+		s_nOwnShiftToSparse = 0;
+		s_byOwnShiftDone = 0;
+		i_pstStGlobalParam->xFlag_ShiftValid = 0;
+		i_pstStGlobalParam->nShiftToSparse = 0;
+#endif
 		stDetector.rOuterCoff = i_pstStGlobalParam->rOuterCoff;
 		stDetector.rInnerCoff = i_pstStGlobalParam->rInnerCoff;
 		stDetector.rSpotWidth = i_pstStGlobalParam->rSpotWidth;
@@ -3150,8 +3312,25 @@ int nMainMatlabInterfaceFixed_New(const MatlabInputT *pstInput, MatlabOutputT *p
 		i_pstStGlobalParam->xFlag_FindPreSuccess = 1;
 		i_pstStGlobalParam->iPreLabelPos = -1;
 		xFind_IDLE = 1;
+#if DENSITY_SHIFT
+		/* 密度法: 第一次进第 18 步时, 用最近一圈的信号列表 + 本色模板算挪动量(点), 之后保持.
+		   nShiftToSparse 走邮箱字 iWidth_FindMarkCenter (comm.c 放 点数-DENSITY_MAILBOX_BIAS, 恒为负, 和原来的标宽区分开);
+		   xFlag_ShiftValid 走 PDU05 bit7. 量为 0 (算不出 / 本色槽位旁边没有别的信号) = 没量, 主站直接转人工.
+		   不借写 rWaveWidth: 主站找混色期间 bit7 AskWaveWidth 一直是 1, 精采样例程会反复回写标宽. */
+		if (!s_byOwnShiftDone)
+		{
+			s_nOwnShiftToSparse = nCalcOwnShiftToSparse(&stDetector.stSignalList, &stCurTemplate,
+			                                            pstInput->byCurTriangleMarkId, i_pstStGlobalParam->iCurLabelPos);
+			s_byOwnShiftDone = 1;
+			i_pstStGlobalParam->nShiftToSparse = s_nOwnShiftToSparse;
+		}
+		i_pstStGlobalParam->xFlag_ShiftValid = (s_nOwnShiftToSparse != 0) ? 1 : 0;
+#endif
 		if (i_pstStGlobalParam->xPreCurManuAdjust == 1 )
 		{
+#if DENSITY_SHIFT
+			i_pstStGlobalParam->xFlag_ShiftValid = 0; /* 主站已拿到挪动量并让重找: 清"量有效" */
+#endif
 			pstOutput->uiRSampleCounter =  i_pstStGlobalParam -> uiRSampleCounter; //记录一下当前使用的粗采样计数
 			byFindPerCount = 0;
 			//byErrorMark_Msg =0;
