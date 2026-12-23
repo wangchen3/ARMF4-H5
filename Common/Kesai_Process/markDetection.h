@@ -13,24 +13,6 @@
 #include "calcerr.h"
 #include "KS_FB_VISU.h"
 #include "StSample.h"
-
-/* 全自动套印色标检测编译闸门(自moonboxpro 8.4同名闸门移植,按芯片分流):
- * F4:app区FLASH仅128K(0x08020000起,前128K为引导程序),编入本模块(~22K text)+置信度
- *     模块后余量过薄(实测加置信度后仅剩~2K)——默认0整体不编译:markDetection.c整个
- *     翻译单元与app.c调用点一并剔除,模块零RAM/Flash占用,要启用改1重新编译即可,
- *     代码完整保留未删除
- * H5:app区FLASH 960K余量充足,默认1保留全自动套印功能
- * 注意:引用本头文件的#include必须无条件保留——宏定义在本头文件内,若调用方把
- * include也包进#if会把宏锁死在未定义(恒0),启用失效(与moonboxpro main.c同坑同防)
- * |全自动套印封编译宏(为置信度腾F4 FLASH) 2026.12.07 */
-#ifndef USE_MARK_DETECTION
-#if defined(STM32H562xx)
-#define USE_MARK_DETECTION	1
-#else
-#define USE_MARK_DETECTION	1
-#endif
-#endif
-
 //#define SAMPLE_POINTS 4000
 #define MAX_SIGNALS 30 //信号个数
 #define MAX_CLUSTERS 30 //簇个数 注意，使用位域，6位最大到63，不可大于63
@@ -56,37 +38,71 @@
 //#define PRINT_WARNING(...)
 //#endif
 
+/* ==================== 新算法 / 老算法 总开关(20261215, 找标算法) ====================
+ * MARK_FIND_NEW_ALGO = 1 : 新算法 —— markDetection.c 里“新增信号法”整段(NEW_SIGNAL_* 子宏、记录本色圈信号、找前色跳过旧信号簇、投票放行)全部编入
+ * MARK_FIND_NEW_ALGO = 0 : 老算法 —— 实机在用版本(原固件 + 三角标门控宽度 1/2); markDetection.c 里 #if MARK_FIND_NEW_ALGO 的各段全部编掉,
+ *                         预处理后的源码与 apsim\fw_sim\variants\gate12\markDetection.c 相同
+ * 改法: 改下面一行的默认值, 或在工程选项 C/C++ -> Define 里加 MARK_FIND_NEW_ALGO=0。编译期开关, 改后要重新编译、烧录。
+ * 宽度门 1/2 那一行(vGateClusterByTriangle 里的 nTriWidthMin)不在开关范围内: 老算法也是 1/2。
+ */
+#ifndef MARK_FIND_NEW_ALGO
+	#define MARK_FIND_NEW_ALGO 1             /* 1 = 新算法(默认); 0 = 老算法 */
+#endif
+
+/* 新增信号法(找混色)的 7 个子宏: 只有 markDetection.c 里 #if MARK_FIND_NEW_ALGO 的各段用到, 所以也包在总开关里面;
+   写法和默认值没变, 工程选项里用 -D 覆盖仍然有效。算法说明见 markDetection.c 里该段开头的注释 */
+#if MARK_FIND_NEW_ALGO
+	#ifndef NEW_SIGNAL_TOL
+		#define NEW_SIGNAL_TOL 3             /* 起止容差(点): 实测信号起止都在某已记信号 ±NEW_SIGNAL_TOL 内视为未变(旧信号) */
+	#endif
+	#ifndef NEW_SIGNAL_CHANGED_AS_NEW
+		#define NEW_SIGNAL_CHANGED_AS_NEW 1  /* 1 = 变了(有重叠但超容差)算新增(不跳过); 0 = 变了不算新增(按旧信号跳过) */
+	#endif
+	#ifndef NEW_SIGNAL_NONE_FOUND
+		#define NEW_SIGNAL_NONE_FOUND 1      /* 找前色且所有簇都不通过时: 1 = 报没找到(cFound=0); 0 = 退回现行门控(保持得分最高簇) */
+	#endif
+	/* ---- 第二轮新增 4 个宏(默认全关, 全关时目标代码与上一轮逐位一致) ---- */
+	#ifndef NEW_SIGNAL_OLD_TRI_MIN_NEW
+		#define NEW_SIGNAL_OLD_TRI_MIN_NEW 2 /* 0=关(三角标对到旧信号直接跳过该簇); 2或3=三角标对到旧信号时,看另外三标(引导/圆/旗)
+											预测位置3×半径内最近实测信号, 至少N个是"新增或变了"才放行该簇, 否则照旧跳过(仅找前色)
+											20261215 改法默认值: 2(推荐口径, 找混色_新增信号法_验证报告2 的 T2 档) */
+	#endif
+	#ifndef NEW_SIGNAL_USE_MIN
+		#define NEW_SIGNAL_USE_MIN 0         /* 1="变了"判定加极值: 极值差≥NEW_SIGNAL_MINVAL_D 或 极值位置差≥NEW_SIGNAL_MINPOS_D 也算"变了" */
+	#endif
+	#ifndef NEW_SIGNAL_MINVAL_D
+		#define NEW_SIGNAL_MINVAL_D 60       /* 极值差判定阈(0~255): |实测极值-记录极值|≥此值算"变了"(第1路推荐值) */
+	#endif
+	#ifndef NEW_SIGNAL_MINPOS_D
+		#define NEW_SIGNAL_MINPOS_D 2        /* 极值位置差判定阈(点): 极值位置差≥此值算"变了"(第1路推荐值) */
+	#endif
+
 /* ==================== 密度法挪动量(找混色报找不到 -> 主站快速对版 -> 重找一次, 20261222) ====================
- * DENSITY_SHIFT = 1 : 找前色报没找到(第 18 步)第一次进入时, 用【最近一圈的信号列表】(只有起止点) +【本色模板】算一个挪动量(点),
- *                     放 nShiftToSparse, 置 xFlag_ShiftValid. comm.c 把 xFlag_ShiftValid 放 PDU05 bit7 上传,
+ * DENSITY_SHIFT = 1 : 找本色成功时 (第 7 步, 只记第一次成功) 用【那一圈的信号列表】(只有起止点, 那一圈只有本色) 算一个挪动量(点),
+ *                     放 nShiftToSparse 记住; 找前色报没找到(第 18 步)时置 xFlag_ShiftValid 报给主站.
+ *                     comm.c 把 xFlag_ShiftValid 放 PDU05 bit7 上传,
  *                     邮箱字 iWidth_FindMarkCenter 放 (点数 - DENSITY_MAILBOX_BIAS) —— 恒为负, 和原来放标宽(mm×100, 恒≥0)区分.
  *                     主站(总开关 wSwitchAutoFindSignal.7)读到后快速对版, 等 1 圈, bit4 置 1 让本步回 13 重找一次.
  * DENSITY_SHIFT = 0 : 这段全部编掉, 第 18 步和原来一样.
  * 改法: 改下面一行的默认值, 或在工程选项 C/C++ -> Define 里加 -DDENSITY_SHIFT=0. 编译期开关, 改后要重新编译、烧录.
  *
- * 算法 (只用信号的 nStart/nEnd, 一个 60 字节的局部数组, 没有 4000 点的数组):
- *   别的信号 = 信号列表里不压在本色槽位(半径 + DENSITY_SLOT_PAD)上的 (前色标、更早颜色的标、旧标、毛刺一视同仁)
- *   密集区 D = 本色 4 个槽位里, ±DENSITY_WIN 点内"别的信号"最多的那个槽位 (毛刺只算 1 个, 扎堆的才多; 一个都没有 = 没量)
- *   稀疏区 S = 所有信号里"某信号终点 -> 下一个信号起点"最宽一段空白的中点 (毛刺把空白切两半, 最宽的那半照样选中)
- *   挪动量 d = S - D (折到 ±2000): 把挤在密集区的本色槽位挪到稀疏区所需的位移; 料上的标相对挪 -d.
- *             |d| < DENSITY_MIN_SHIFT 当没量.
- *   12-21 数据 285 个共压圈: 挪后前色标压本色槽位 0.55 -> 0.00 个/圈 (零压叠 284/285).
- * 坐标: 检测头跟着本机组版辊编码器采样, 本色标在这个坐标里不动, 快速对版挪的是料上的标; 下发符号由主站按 SIGN_PLATE_UM 换算 (上机核对).
- * 开销: 4n + 4n + n×n 次整数运算 (n = 信号数 <= 30), 只算一次.
+ * 算法 (只用信号的 nStart/nEnd 和本色三角标位置, 没有数组):
+ *   稠密区 D = 本色三角标的位置 (本色标组的锚)
+ *   稀疏区 S = 那一圈里"某信号终点 -> 下一个信号起点"最宽一段空白的中点
+ *   挪动量 d = S - D (折到 ±2000); |d| < DENSITY_MIN_SHIFT 当没量.
+ *   为什么在找本色时算: 那一圈只有本色, 稀疏区好找; 两色叠着的那一圈很难找. 挪完以后本色稠密区让开, 至少不再挡着找前色.
+ *   12-21 数据: 按主站下发方向 (混色标往点号增大方向挪 d) 评估, 285 个共压圈挪后前色标压本色槽位 0.55 -> 0.00 个/圈.
+ * 坐标: 检测头跟着本机组版辊编码器采样, 本色标在这个坐标里不动, 快速对版挪的是料上的标 (主站 SIGN_PLATE_UM: +1 = 混色标往点号增大方向挪).
+ * 开销: n×n 次整数运算 (n = 信号数 <= 30), 只算一次.
  */
 #ifndef DENSITY_SHIFT
 	#define DENSITY_SHIFT 1              /* 1 = 开(默认); 0 = 关 */
 #endif
 #if DENSITY_SHIFT
-	#ifndef DENSITY_WIN
-		#define DENSITY_WIN 400           /* 数"密集"的窗口: 本色槽位 ±多少点内的别的信号算在旁边 (12-21: 100~600 都在 277~284/285, 400 最好) */
-	#endif
 	#ifndef DENSITY_MIN_SHIFT
 		#define DENSITY_MIN_SHIFT 50      /* 挪动量下限(点): 低于它不挪 (挪了也错不开) */
 	#endif
-	#ifndef DENSITY_SLOT_PAD
-		#define DENSITY_SLOT_PAD 3        /* 本色槽位两端各放宽的点数 */
-	#endif
+#endif
 #endif
 
 #pragma pack(1)
