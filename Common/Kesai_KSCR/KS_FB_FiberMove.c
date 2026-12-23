@@ -190,6 +190,7 @@ void KS_FB_FiberMove(uint8_t i_xHmiLinkOk,//人机链路正常
 		xFiberMoveRight=0;
 		xStopFiberMoveBtn=0;
 		xStartGoHome_FiberMove=0;
+		byFlag_HomeToDisRun=0;//回零后的返回也取消
 		//强制停机
 		if(!xMotorIdle_In)//处于运动中就停止
 		{
@@ -349,6 +350,7 @@ void KS_FB_FiberMove(uint8_t i_xHmiLinkOk,//人机链路正常
 			{
 				i_pstStGlobalParam->wMoveCmd_FiberMove=MOVECMD_STOP;
 				iCtlSts=0;
+				xStartGoHome_FiberMove=0;//运动被取消 回零标志跟着清
 			}
 		}
 	}
@@ -561,8 +563,8 @@ void KS_FB_FiberMove(uint8_t i_xHmiLinkOk,//人机链路正常
 		//回零状态中
 		if(xStartGoHome_FiberMove==1)
 		{
-			//非行走调试模式和回零后返回位置开关打开
-			if(!KSGetDataBit(&i_pstStGlobalParam->wState_FiberMove,10) && KSGetDataBit(&i_pstStGlobalParam->wBtn2_FiberMove,2))
+			//回零完成才返回位置(超时不返回) 非行走调试模式 回零后返回位置开关打开
+			if(iCtlSts==666 && !KSGetDataBit(&i_pstStGlobalParam->wState_FiberMove,10) && KSGetDataBit(&i_pstStGlobalParam->wBtn2_FiberMove,2))
 			{
 				byFlag_HomeToDisRun=5;//回零后返回位置@倒数5个周期再执行
 			}

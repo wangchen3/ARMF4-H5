@@ -926,7 +926,7 @@ void KS_FB_FE_COMM_MASTER_INT_V2(	StGlobalParam* i_pstStGlobalParam,
 			wTemp = SetBit(i_pstStGlobalParam->xFlag_FindCurDone,wTemp,2);//写入到第2bit
 			wTemp = SetBit(i_pstStGlobalParam->xFlag_GiveWaveWidth,wTemp,3);//宽度得到完成
 			wTemp = SetBit(i_pstStGlobalParam ->xFind_IDLE,wTemp,4);//当前状态机空闲
-			wTemp = SetBit(i_pstStGlobalParam->xFlag_ShiftValid,wTemp,7);//2026.12.22 密度法挪动量有效
+			wTemp = SetBit(i_pstStGlobalParam->xFlag_ShiftValid,wTemp,7);//2026.12.22 密度法挪动量有效(主站看到本位才去读邮箱 rWidth_FindMarkCenter)
 			pstStPdu_Up_05->byFlag_CommFromSlave = wTemp;
 			pstStPdu_Up_05->byDetectedSignalCount = i_pstStGlobalParam->byDetectedSignalCount;
 			pstStPdu_Up_05->byMarkStep = i_pstStGlobalParam->byMarkStep;//当前全自动套印步骤

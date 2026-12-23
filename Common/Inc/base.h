@@ -94,6 +94,8 @@
 //  口径注释:老架构报第一个波门(第一色)宽度,V2报当前色Cur_V宽度(通道路由:顺/单标T1、逆序T2),两架构此值不可直接对比
 //4.KSCalcErrByDataInf: 梯形补偿系数守卫由"markVLen||markHLen!=0"(或)改为老架构calcerr.c:588三条件
 //  (非LINE且markHLen、markVLen均非0)——修复markVLen==0时除零产生inf污染横向误差、markHLen==0时系数0错误钳0
+//2026.12.23 xifix现场修复合入
+//光纤行走改动:回零完成后按停止不再自动返回/回零超时不再报基准位置和返回/回零中途被取消后不再误触发返回/F4定长距离回显改成四舍五入
 #define DWVERSION 3226122312
 //#define DWVERSION 3226122217
 //#define DWVERSION 3226122210

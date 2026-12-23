@@ -3064,7 +3064,7 @@ void KsUpdateDataRw(uint8_t xHmiToLocal,
 #if !BSP_CPU_H5/*@AI 2026.11.19.134500//公共句提出守卫(wState真双向字两机型同款), 守卫只留F4回填(用户指出的重复句整理+1811原注保留): */
 		/*@AI 2026.11.18.113000//旧字段镜像回填恢复(仅F4分支, 标准代码照抄; iPosCur/iStsSlave/iBasePos
 		 *为老人机写入方向字段, 标准原本就不回填——保持一致) */
-		i_pstVisuCommData->data_RW.iDistanceIn_FiberMove					=(int16_t)i_pstStGlobalParam->rDistanceIn_FiberMove*10;
+		i_pstVisuCommData->data_RW.iDistanceIn_FiberMove					=(int16_t)KS_ROUND_S(i_pstStGlobalParam->rDistanceIn_FiberMove*10);//2026.12.23 xifix合入:F4定长距离回显改成四舍五入(原来C截断,12.5mm截成12)
 #else
 			//@AI 2026.12.16.142526//xi.hy.AI//H5行走归ARM:状态机字和基准位置是ARM产出
 			i_pstVisuCommData->data_RW.iStsSlave_FiberMove					=i_pstStGlobalParam->iStsSlave_FiberMove;
