@@ -58,7 +58,8 @@ void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 	{
 		wOffSet_T1=i_rOffSet_T1*fCoeff;
 #if KS_NEW_MOONBOX_PRO
-		if (mirror1) wOffSet_T1 = (uint16_t)(65535u - wOffSet_T1);
+		//Yang.zj 2026.12.23.145949 R偏移镜像起点改为3.4V(R偏移数字与其他色一致)
+		if (mirror1) wOffSet_T1 = (wOffSet_T1 > KS_MOONBOX_PRO_MIRROR_CODE) ? 0u : (uint16_t)(KS_MOONBOX_PRO_MIRROR_CODE - wOffSet_T1);
 		mirror1Previous = mirror1;
 #endif
 		iRtn = GT_RN_WriteFPGA(ADR_OFFSET_T1, &wOffSet_T1);
@@ -92,7 +93,8 @@ void KS_FB_DacOutCtl(float i_rOffSet_T1,			   //T1偏移
 	{
 		wOffSet_T2=i_rOffSet_T2*fCoeff;
 #if KS_NEW_MOONBOX_PRO
-		if (mirror2) wOffSet_T2 = (uint16_t)(65535u - wOffSet_T2);
+		//Yang.zj 2026.12.23.145949 R偏移镜像起点改为3.4V(R偏移数字与其他色一致)
+		if (mirror2) wOffSet_T2 = (wOffSet_T2 > KS_MOONBOX_PRO_MIRROR_CODE) ? 0u : (uint16_t)(KS_MOONBOX_PRO_MIRROR_CODE - wOffSet_T2);
 		mirror2Previous = mirror2;
 #endif
 		iRtn = GT_RN_WriteFPGA(ADR_OFFSET_T2, &wOffSet_T2);

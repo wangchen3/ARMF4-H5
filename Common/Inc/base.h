@@ -52,6 +52,9 @@
 #endif
 #define KS_MOONBOX_PRO_MIRROR_R(p, eye) \
 	((p)->xFlag_SlaveUseCmm_Pro && GET_CUR_CHANNEL_RGB((p)->bySignalSelect, eye) == CURR_VISU_R)
+//Yang.zj 2026.12.23.145949 R偏移镜像起点改为3.4V(R偏移数字与其他色一致)
+#define KS_MOONBOX_PRO_MIRROR_MV	3400
+#define KS_MOONBOX_PRO_MIRROR_CODE	((uint16_t)((uint32_t)KS_MOONBOX_PRO_MIRROR_MV * 65535u / 5000u))
 #define DEBUG_TEMP
 //2026.12.7.143044 同步|自F4&H5_using合并 2026.12.8
 #define GET_NET_TIME  TRUE //获取网络时钟宏@2026.12.5.151735+
@@ -96,7 +99,9 @@
 //  (非LINE且markHLen、markVLen均非0)——修复markVLen==0时除零产生inf污染横向误差、markHLen==0时系数0错误钳0
 //2026.12.23 xifix现场修复合入
 //光纤行走改动:回零完成后按停止不再自动返回/回零超时不再报基准位置和返回/回零中途被取消后不再误触发返回/F4定长距离回显改成四舍五入
-#define DWVERSION 3226122312
+//Yang.zj 2026.12.23.151009 新款PRO的R偏移镜像起点由5V改为3.4V(R偏移数字与其他色一致)
+#define DWVERSION 3226122315
+//#define DWVERSION 3226122312
 //#define DWVERSION 3226122217
 //#define DWVERSION 3226122210
 //#define DWVERSION 3226122118
