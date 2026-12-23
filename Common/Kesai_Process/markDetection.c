@@ -1615,7 +1615,11 @@ static short nCalcOwnShiftToSparse(const SignalListT *pstList, short nTriPos)
 	nD = nDensDiff(nS, nTriPos);                  /* 稠密区 D = 本色三角标位置 */
 	if (nD >= -DENSITY_MIN_SHIFT && nD <= DENSITY_MIN_SHIFT)
 	{
-		return 0;                                   /* 挪得太少, 不要 (0 也在里面) */
+		return DENSITY_HALF_TURN_SHIFT;           /* 挪得太少 (0 也在里面): 兜底挪半个版周, 再重找一次. 12-23 改, 原来这里返回 0 */
+	}
+	if (nD == MAX_ROUND_POINT / 2)
+	{
+		nD = -nD;                                /* 正好算出半个版周: 报 -2000 不报 +2000, 原因同兜底量 (主站门槛 < -80.0). 环上同一个位置 */
 	}
 	return nD;
 }

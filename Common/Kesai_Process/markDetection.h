@@ -98,11 +98,15 @@
 #ifndef DENSITY_SHIFT
 	#define DENSITY_SHIFT 1              /* 1 = 开(默认); 0 = 关 */
 #endif
-#if DENSITY_SHIFT
 	#ifndef DENSITY_MIN_SHIFT
-		#define DENSITY_MIN_SHIFT 50      /* 挪动量下限(点): 低于它不挪 (挪了也错不开) */
+		#define DENSITY_MIN_SHIFT 50      /* 挪动量下限(点): |d| 不超过它就不用算出来的量, 改报下面的兜底量 */
 	#endif
-#endif
+	#ifndef DENSITY_HALF_TURN_SHIFT
+		#define DENSITY_HALF_TURN_SHIFT (-2000)   /* 兜底量 (点) = 半个版周: 12-23 用户定 —— 既然混色已经找不到, 就挪半个版周再重找一次, 不再报"没量"转人工.
+		                                            取负号的原因: 主站取量的门槛是邮箱值 < -80.0 (区分标宽 >= 0). +2000 放进邮箱是 2000-10000 = -8000 -> -80.0,
+		                                            正好过不了; -2000 是 -12000 -> -120.0, 能过. 环上 +2000 和 -2000 是同一个位置 (折到 ±2000 那一侧都一样) */
+	#endif
+
 #endif
 
 #pragma pack(1)
