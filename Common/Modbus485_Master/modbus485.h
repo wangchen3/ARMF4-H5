@@ -243,11 +243,11 @@ typedef struct tagDynaData_WO_485_Ex
 	 *reg75已定义位全在低8位(bit0/1/2/4/5/7), 高8位手册保留→bit8注伺服使能态(ARM注入非从站值);
 	 *70/71命令各≤3bit按八位拼包(高8=71回零|低8=70运动, 同 wAxisId_GrpId 拼法人机BitAnd/BitRShift解包) */
 	uint16_t wUr42Status_FiberMove;//(通道0138)低8位=reg75状态字(bit0过流/1过压/2到位/4正限/5负限/7脉冲完成)|bit8=伺服使能@ARM注入
-	uint16_t wUr42Cmd_FiberMove;//(通道0139)高8位=reg71回零命令|低8位=reg70运动命令
-	/*@AI 2026.11.07.142710//xi.hy.AI//光纤状态三字自data_RW迁入(原3182/3184/3185, ARM单向生成): 人机变量 iAlarm_485_FiberMove/iPosCur_FiberMove_485/iCtlSts 改挂 0139/0140/0141 只写通道 */
-	uint16_t wAlarm_FiberMove;//(通道0140)光纤行走报警: 过流∨过压→0/1
+	int16_t iHomeDis_FiberMove;//(通道0139)回零累计的距离:mm*10 带符号
+	//@AI 2026.12.16.170100//xi.hy.AI//通道0139改作回零距离(用户定,原wUr42Cmd_FiberMove已退役); 2026.12.16.142526 报警和状态机改走3182/3185,0139/0140/0142三个通道退役(固件和人机一起换)
+	uint16_t wRsv_0140;//预留@原wAlarm_FiberMove(通道0140退役,报警走3182)
 	int16_t  iPosCur_FiberMove;//(通道0141)光纤行走当前位置:整数mm(人机rPosCur直显), mailbox仍×10
-	int16_t  iStsSlave_FiberMove;//(通道0142)光纤行走状态机字(人机值域 0/1/2/10/11/20/21/30/31/666/777)
+	int16_t  iRsv_0142;//预留@原iStsSlave_FiberMove(通道0142退役,状态机走3185)
 	/*@AI 2026.11.13.133020//xi.hy.AI//批5终版(用户定裁剪): 第二路485(USART3↔UR42)诊断组5字(通道0143~0147)+0138补位。原则=ARM解析好,人机零解析直绑控件。
 	 *5字: SendCnt/RecvCnt/TimeoutCnt/ErrCnt计数器+AlmCode报警码(reg60: 0无/1过流/2过压/3欠压/7位置超差/11运放);
 	 *0138位补: .05负限位(老表漏)/.09链路标志xU3_LinkOk(ARM注入, 与bit8使能同款手法; reg75低8位不占);
@@ -561,9 +561,9 @@ typedef struct tagData_RW
 	int16_t		iFiberMoveBasePosFromSlave;//(3186)基准位置@来自从站
 	/*@AI 2026.11.07.145822//xi.hy.AI//批2入口2: 人机按钮位字+定长距离, 人机→ARM 双向(边沿位 ARM 执行后回写清零);
 	 *2026.11.18.113000随旧5字段恢复后移至3187~3189(人机侧重绑见交接档四十四节映射表); 位定义见 usart3_comm.h */
-	uint16_t wFiberBtn_FiberMove;//(3187)bit0左走/1右走(电平)|2定长/3正回零/4负回零/5停止/6立即停(边沿)|7脱机(电平)
-	uint16_t wFiberDisMm_FiberMove;//(3188)定长距离 整数mm(人机float变量直挂,寄存器截断)
-	uint16_t wFiberBtn2_FiberMove;/*(3189).0基准确认(边沿)/.1基准定位(电平)/.2自动返回使能(电平,ARM预置1)/.3闭环位置模式(电平,默认1); 位掩码见usart3_comm.h FIBERBTN2_* */
+	uint16_t wBtn_FiberMove;//(3187)光纤行走按钮字:.0左走 .1右走 .2定长启动 .3正限位回零 .4负限位回零 .5停止 .7伺服脱机
+	uint16_t wRsv_3188;//预留@原wFiberDisMm_FiberMove(通道3188退役,定长距离走3183)
+	uint16_t wBtn2_FiberMove;//(3189)光纤行走按钮字2:.0基准位置确认按钮 .1基准位置定位按钮 .2回零后返回位置开关 .3闭环位置开关
 	/*@AI 2026.12.07.154000//置信度参数输入两字(人机→ARM, 人机侧占awRsv_RdWr43/44通道, 自moonboxpro同款移植):
 	 *下一圈生效, 越界保持原值; 上电镜像初始化见KSModbusHmiComm(防整区重发把屏上预设刷成0) */
 	uint16_t	wConfS50;	//(3190)CK一致度尺度s50输入@单位0.001mm(80=0.08mm默认)|有效1~1000→rConfS50Mm
@@ -663,6 +663,8 @@ void KS_WORD_TO_BYTE(
 		uint16_t i_wData,
 		uint8_t abyData[]);//输出2个元素
 
+//@AI 2026.12.16.142526//xi.hy.AI//主循环用它判人机链路通没通(光纤行走左右移的失效语义)
+extern uint8_t g_axConnectOk[MODBUSNUM_MAX];//通讯正常标志
 void KS_InitQueue(uint32_t i_dwQueueAdrSa,//(*队列首地址*)
 					int16_t i_iQueueLen,//(*队列长度@字节长度*)
 					int16_t* i_piQueueSa,//(*队列开始*)

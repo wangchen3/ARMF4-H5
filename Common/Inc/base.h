@@ -975,23 +975,53 @@ typedef struct{
 								//.14
 								//.15
 	uint16_t	wAlarm_FiberMove;//光纤行走报警
-	int16_t		rDistanceIn_FiberMove;//光纤行走距离输入
-	/*@AI 2026.11.19.153000//xi.hy.AI//通讯变量本地真值源(用户规则): 3187/3188/3189三字本地字段, modbus485只搬运 */
-	uint16_t	wFiberBtn_FiberMove;//光纤行走按钮字(3187)
-	uint16_t	wFiberDisMm_FiberMove;//光纤行走定长距离mm(3188)
-	uint16_t	wFiberBtn2_FiberMove;//光纤行走按钮字2(3189: .2回零后返回使能 .3闭环使能)
+	//@AI 2026.12.16.140738//xi.hy.AI//类型int16改float:3183是mm*10,12.5mm经ARM不能截成12
+	float		rDistanceIn_FiberMove;//光纤行走定长距离mm:负数反向走(3183)
+	//@AI 2026.12.16.140738//xi.hy.AI//第二路485和光纤行走重构:本地字段是唯一真值源,行走业务在KS_FB_FiberMove.c,usart3_comm.c只做搬运
+	uint16_t	wBtn_FiberMove;//光纤行走按钮字(3187)
+								//.0 左走:按钮 按住走松开停
+								//.1 右走:按钮 按住走松开停
+								//.2 定长启动:按钮
+								//.3 正限位回零:按钮
+								//.4 负限位回零:按钮
+								//.5 停止:按钮
+								//.6
+								//.7 伺服脱机:开关 1脱机 0使能
+	uint16_t	wBtn2_FiberMove;//光纤行走按钮字2(3189)
+									//.0 基准位置确认:按钮
+									//.1 基准位置定位:按钮
+									//.2 回零后返回位置:开关 1启用
+									//.3 闭环位置:开关 1用编码器位置 0用脉冲总数位置
+	uint16_t	wEn_FiberMove;//UR42伺服使能:0脱机 1使能
+	uint32_t	dwVelCmd_FiberMove;//UR42速度命令:pulse/s
+	uint32_t	dwMovePulseCmd_FiberMove;//UR42行程命令:pulse
+	uint16_t	wMoveCmd_FiberMove;//UR42运动命令:0停止 1定长正 2定长反 3连续正 4连续反(读回6已执行)
+	uint16_t	wHomeCmd_FiberMove;//UR42回零命令:1正限位回零 2负限位回零(读回4回零完成)
+	//@AI 2026.12.16.170100//xi.hy.AI//回零累计的距离发给人机(通道0139)
+	int16_t		iHomeDis_FiberMove;//回零累计的距离:mm*10 带符号(0139)
+	uint16_t	wSts_FiberMove;//UR42状态字
+								//.0 过流
+								//.1 过压
+								//.2 到位
+								//.3
+								//.4 正限位有效
+								//.5 负限位有效
+								//.6
+								//.7 脉冲发送完成
+	uint16_t	wEncPos_FiberMove;//UR42编码器单圈位置:0~4000
+	uint32_t	dwEncRdCnt_FiberMove;//UR42编码器采样计数:每读一次加1
+	uint8_t		xEncMove_FiberMove;//UR42编码器动过:读完状态字之后动过为1
+	uint8_t		xLinkOk_FiberMove;//UR42链路正常:1正常
+	uint16_t	wEncPosOpenLoop_L_FiberMove;//UR42脉冲总数低16位
+	uint16_t	wEncPosOpenLoop_H_FiberMove;//UR42脉冲总数高16位
 	/*@AI 2026.11.20.110000//xi.hy.AI//人机显示导出字段(用户规则: 计算在业务模块, modbus485只抄送) */
-	int16_t		iPosCurHmi_FiberMove;//人机显示位置:整数mm(饱和+四舍五入)
-	uint16_t	wUr42Status_FiberMove;//UR42状态字(人机0138: 低8位reg75原样|bit8使能|bit9链路)
-	uint16_t	wUr42Cmd_FiberMove;//UR42命令回显字(人机0139: 高8位71回零|低8位70运动)
-	/*@AI 2026.11.20.113000//诊断组与命令读回本地字段(同规则) */
-	uint16_t	wU3_SendCnt_FiberMove;//串口3发送帧计数
-	uint16_t	wU3_RecvCnt_FiberMove;//串口3接收帧计数
-	uint16_t	wU3_TimeoutCnt_FiberMove;//串口3超时计数
-	uint16_t	wU3_ErrCnt_FiberMove;//串口3错误计数
-	uint16_t	wAlarmCode_FiberMove;//UR42报警码(reg60: 0无/1过流/2过压/3欠压/7超差/11运放)
-	uint16_t	wMoveCmdEcho_FiberMove;//reg70运动命令读回(6=UR42已消费)
-	uint16_t	wHomeCmdEcho_FiberMove;//reg71回零命令读回(4=回零完成)
+	int16_t		iPosCurHmi_FiberMove;//光纤行走当前位置显示值:整数mm(0141)
+	uint16_t	wUr42Status_FiberMove;//UR42状态字(0138):低8位状态字 bit8伺服使能 bit9链路正常
+	uint16_t	wU3_SendCnt_FiberMove;//串口3发送帧计数(0143)
+	uint16_t	wU3_RecvCnt_FiberMove;//串口3接收帧计数(0144)
+	uint16_t	wU3_TimeoutCnt_FiberMove;//串口3超时计数(0145)
+	uint16_t	wU3_ErrCnt_FiberMove;//串口3错帧计数(0146)
+	uint16_t	wAlarmCode_FiberMove;//UR42报警码(0147):0无 1过流 2过压 3欠压 7位置超差 11运放故障
 	BYTE 		xMasterComplete; // 找本色主站触发再找一次
 
 	// 自动对齐居中光电眼添加

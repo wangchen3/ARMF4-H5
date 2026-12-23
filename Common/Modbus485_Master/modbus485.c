@@ -2873,10 +2873,10 @@ void KsUpdateDataRw(uint8_t xHmiToLocal,
 			//2026.02.10.111010
 			i_pstStGlobalParam->iStep_HorMove_Use			=i_pstVisuCommData->data_RW.iStep_HorMove_Use;
 
-			/*@AI 2026.11.19.153000//xi.hy.AI//按钮三字拉入本地(屏→本地, 两机型公共) */
-			i_pstStGlobalParam->wFiberBtn_FiberMove			=i_pstVisuCommData->data_RW.wFiberBtn_FiberMove;
-			i_pstStGlobalParam->wFiberDisMm_FiberMove		=i_pstVisuCommData->data_RW.wFiberDisMm_FiberMove;
-			i_pstStGlobalParam->wFiberBtn2_FiberMove			=i_pstVisuCommData->data_RW.wFiberBtn2_FiberMove;
+			//@AI 2026.12.16.142526//xi.hy.AI//光纤行走按钮两个字和定长距离拉入本地(屏→本地, 两机型公共)
+			i_pstStGlobalParam->wBtn_FiberMove			=i_pstVisuCommData->data_RW.wBtn_FiberMove;
+			i_pstStGlobalParam->rDistanceIn_FiberMove			=(float)(i_pstVisuCommData->data_RW.iDistanceIn_FiberMove)/10.0;
+			i_pstStGlobalParam->wBtn2_FiberMove			=i_pstVisuCommData->data_RW.wBtn2_FiberMove;
 			/*@AI 2026.11.20.113000//wState人机位(.6/.11)掩码拉入(A位ARM产出/C位主站邮箱路径, 均不经镜像;
 			 *F4下方整字回拉覆盖本行, 无影响) */
 			KSSetDataBit(&i_pstStGlobalParam->wState_FiberMove,
@@ -2918,11 +2918,11 @@ void KsUpdateDataRw(uint8_t xHmiToLocal,
 #if !BSP_CPU_H5/*@AI 2026.11.19.134500//xi.hy.AI//通讯函数去业务化重构(用户令,按函数本义归位)+误删重建:
 		 *原#(if H5){三源合并+按钮解析}(else){F4回拉}整块——合并与KS_SetData_485每拍版(1322)冗余已废, 解析迁KS_SetData_485(134000批注),
 		 *本守卫只留F4旧5字段回拉(wState直拷+遥测上行, 标准行为); H5行走数据链不经此(ARM真值源) */
+			//@AI 2026.12.16.142526//xi.hy.AI//定长距离那一行提出了守卫:3183两种芯片都是人机写给ARM
 			i_pstStGlobalParam->wState_FiberMove			=i_pstVisuCommData->data_RW.wState_FiberMove;
 			/*@AI 2026.11.18.113000//xi.hy.AI//旧5字段回拉恢复(仅F4分支, 标准代码照抄——F4现场老人机经此链上遥测:
 			 *人机COM3直驱UR42→_485变量写RW窗→ARM拉入→mailbox上行主站; H5不回拉=ARM为真值源, 免遭旧值污染) */
 			i_pstStGlobalParam->wAlarm_FiberMove			=i_pstVisuCommData->data_RW.wAlarm_FiberMove;
-			i_pstStGlobalParam->rDistanceIn_FiberMove			=(float)(i_pstVisuCommData->data_RW.iDistanceIn_FiberMove)/10.0;
 			i_pstStGlobalParam->rPosCur_FiberMove			=(float)i_pstVisuCommData->data_RW.iPosCur_FiberMove/10.0;
 			i_pstStGlobalParam->iStsSlave_FiberMove			=i_pstVisuCommData->data_RW.iStsSlave_FiberMove;
 			i_pstStGlobalParam->rFiberMoveBasePosFromSlave			=(float)i_pstVisuCommData->data_RW.iFiberMoveBasePosFromSlave/10.0;
@@ -3056,15 +3056,18 @@ void KsUpdateDataRw(uint8_t xHmiToLocal,
 		i_pstVisuCommData->data_RW.wSlaveBtn_HMI2					=i_pstStGlobalParam->wSlaveBtn_HMI2;
 		//2026.03.18.145906 xi.hy
 		i_pstVisuCommData->data_RW.wState_FiberMove					=i_pstStGlobalParam->wState_FiberMove;
-		/*@AI 2026.11.19.153000//xi.hy.AI//按钮三字回填(本地→屏, 两机型公共) */
-		i_pstVisuCommData->data_RW.wFiberBtn_FiberMove				=i_pstStGlobalParam->wFiberBtn_FiberMove;
-		i_pstVisuCommData->data_RW.wFiberDisMm_FiberMove			=i_pstStGlobalParam->wFiberDisMm_FiberMove;
-		i_pstVisuCommData->data_RW.wFiberBtn2_FiberMove				=i_pstStGlobalParam->wFiberBtn2_FiberMove;
+		//@AI 2026.12.16.142526//xi.hy.AI//光纤行走回填(本地→屏):报警两种芯片都是ARM产出 按钮两个字@逻辑清掉的位经这里写回屏
+		i_pstVisuCommData->data_RW.wBtn_FiberMove				=i_pstStGlobalParam->wBtn_FiberMove;
+		i_pstVisuCommData->data_RW.wBtn2_FiberMove				=i_pstStGlobalParam->wBtn2_FiberMove;
 #if !BSP_CPU_H5/*@AI 2026.11.19.134500//公共句提出守卫(wState真双向字两机型同款), 守卫只留F4回填(用户指出的重复句整理+1811原注保留): */
 		/*@AI 2026.11.18.113000//旧字段镜像回填恢复(仅F4分支, 标准代码照抄; iPosCur/iStsSlave/iBasePos
 		 *为老人机写入方向字段, 标准原本就不回填——保持一致) */
 		i_pstVisuCommData->data_RW.wAlarm_FiberMove					=i_pstStGlobalParam->wAlarm_FiberMove;
 		i_pstVisuCommData->data_RW.iDistanceIn_FiberMove					=(int16_t)i_pstStGlobalParam->rDistanceIn_FiberMove*10;
+#else
+			//@AI 2026.12.16.142526//xi.hy.AI//H5行走归ARM:状态机字和基准位置是ARM产出
+			i_pstVisuCommData->data_RW.iStsSlave_FiberMove					=i_pstStGlobalParam->iStsSlave_FiberMove;
+			i_pstVisuCommData->data_RW.iFiberMoveBasePosFromSlave					=(int16_t)KS_ROUND_S(i_pstStGlobalParam->rFiberMoveBasePosFromSlave*10);
 #endif
 
 	}
@@ -3293,59 +3296,17 @@ void KS_SetData_485(
 		i_pstVisuCommData->dynaData_WO_Ex.wConfQn = wConfQnTmp;
 	}
 #endif
-#if BSP_CPU_H5/*@AI 2026.11.07.142710//xi.hy.AI//守卫补包(原裸写F4编译不过): 以下光纤只写区填充仅H5 */
-	/*@AI 2026.11.20.110000//UR42状态/命令字拼装迁业务模块(用户规则:modbus485只抄送), 位含义见RefreshSts */
-	i_pstVisuCommData->dynaData_WO_Ex.wUr42Status_FiberMove	= i_pstStGlobalParam->wUr42Status_FiberMove;
-	i_pstVisuCommData->dynaData_WO_Ex.wUr42Cmd_FiberMove		= i_pstStGlobalParam->wUr42Cmd_FiberMove;
-	/*@AI 2026.11.20.101000//xi.hy.AI//光纤状态三字只写区填充(0139~0141);
-	 *三字计算已迁业务模块RefreshSts(用户规则: modbus485只搬运), 此处只抄本地 */
-	{
-		i_pstVisuCommData->dynaData_WO_Ex.wAlarm_FiberMove	= i_pstStGlobalParam->wAlarm_FiberMove;
-		/*@AI 2026.11.20.110000//位置整数化+饱和迁业务模块(modbus485只抄送)
-		 *0141已于2026.12.8(自F4&H5_using合并)挪出H5守卫到wHwId行后——F4也填, 统一版人机位置闪变案 */
-		i_pstVisuCommData->dynaData_WO_Ex.iStsSlave_FiberMove	= i_pstStGlobalParam->iStsSlave_FiberMove;/*@AI 2026.11.19.190000//xi.hy.AI//改抄本地字段(去双源) */
-		/*@AI 2026.11.20.113000//诊断组与命令读回迁业务模块(modbus485只抄送) */
-		{
-			i_pstVisuCommData->dynaData_WO_Ex.wU3_SendCnt		= i_pstStGlobalParam->wU3_SendCnt_FiberMove;
-			i_pstVisuCommData->dynaData_WO_Ex.wU3_RecvCnt		= i_pstStGlobalParam->wU3_RecvCnt_FiberMove;
-			i_pstVisuCommData->dynaData_WO_Ex.wU3_TimeoutCnt	= i_pstStGlobalParam->wU3_TimeoutCnt_FiberMove;
-			i_pstVisuCommData->dynaData_WO_Ex.wU3_ErrCnt			= i_pstStGlobalParam->wU3_ErrCnt_FiberMove;
-			i_pstVisuCommData->dynaData_WO_Ex.wAlarmCode_FiberMove	= i_pstStGlobalParam->wAlarmCode_FiberMove;
-			i_pstVisuCommData->dynaData_WO_Ex.wMoveCmdEcho_FiberMove	= i_pstStGlobalParam->wMoveCmdEcho_FiberMove;
-			i_pstVisuCommData->dynaData_WO_Ex.wHomeCmdEcho_FiberMove	= i_pstStGlobalParam->wHomeCmdEcho_FiberMove;
-		}
-		/*@AI 2026.11.13.111530//xi.hy.AI//批3勘误: 基准上报+定位清除事件消费迁到每拍必经的喂显处——
-		 *基准值写邮箱(comm.c 上行x10现成)+wState.1置握手(主站清零即落, 上方merge透传自保持);
-		 *定位位直接清本地镜像, 经data_RW_Bak差异机制写回人机(变量归零→确认按钮隐藏, 复原版UX) */
-		{
-			float rBaseVal;
-			if (KS_Usart3Fiber_ConsumeBasePosEvt(&rBaseVal))
-			{
-				i_pstStGlobalParam->rFiberMoveBasePosFromSlave = rBaseVal;
-				KSSetDataBit(&i_pstStGlobalParam->wState_FiberMove, 1u, 1);/*@AI 2026.11.20.105000//wState.1置握手改用现成KSSetDataBit */
-			}
-			if (KS_Usart3Fiber_ConsumeLocClear())
-				i_pstStGlobalParam->wFiberBtn2_FiberMove &= (uint16_t)~FIBERBTN2_BASE_LOCATING;
-		}
-		/*@AI 2026.11.19.153000//xi.hy.AI//按钮解析改读本地字段(用户规则: modbus485只搬运), 已消费位清本地经回填行推人机 */
-		{
-			uint16_t wConsumed = KS_Usart3Fiber_ParseHmiBtn(
-				i_pstStGlobalParam->wFiberBtn_FiberMove,
-				i_pstStGlobalParam->wFiberDisMm_FiberMove,
-				i_pstStGlobalParam->rVel_FiberMove);
-			i_pstStGlobalParam->wFiberBtn_FiberMove &= (uint16_t)~wConsumed;
-			uint16_t wConsumed2 = KS_Usart3Fiber_ParseHmiBtn2(
-				i_pstStGlobalParam->wFiberBtn2_FiberMove);
-			i_pstStGlobalParam->wFiberBtn2_FiberMove &= (uint16_t)~wConsumed2;
-			/*@AI 2026.11.19.181000//xi.hy.AI//ARM改过的按钮字当拍推给人机——必须在Bak同步(上方memcpy)之后改镜像,
-			 *引擎靠 镜像≠Bak 差异发帧; 走回填(在memcpy前)差异会被当拍吃掉, 屏上定位位永不清=基准确认按钮卡住案 */
-			i_pstVisuCommData->data_RW.wFiberBtn_FiberMove = i_pstStGlobalParam->wFiberBtn_FiberMove;
-			i_pstVisuCommData->data_RW.wFiberBtn2_FiberMove = i_pstStGlobalParam->wFiberBtn2_FiberMove;
-		}
-		/*@AI 2026.11.20.113000//wState合并迁业务模块RefreshSts(A位ARM产出/B位拉入块掩码拉入/C位主站邮箱路径);
-		 *此处只把合并结果推给人机(在Bak同步后改镜像=差异机制发帧) */
-		i_pstVisuCommData->data_RW.wState_FiberMove = i_pstStGlobalParam->wState_FiberMove;
-	}
+#if BSP_CPU_H5/*@AI 2026.12.16.142526//xi.hy.AI//光纤行走H5上报:只做抄送,计算都在KS_FB_FiberMove(通道0138 0139 0143~0149) */
+	i_pstVisuCommData->dynaData_WO_Ex.wUr42Status_FiberMove=i_pstStGlobalParam->wUr42Status_FiberMove;
+	//@AI 2026.12.16.170100//xi.hy.AI//回零累计的距离(通道0139)
+	i_pstVisuCommData->dynaData_WO_Ex.iHomeDis_FiberMove=i_pstStGlobalParam->iHomeDis_FiberMove;
+	i_pstVisuCommData->dynaData_WO_Ex.wU3_SendCnt=i_pstStGlobalParam->wU3_SendCnt_FiberMove;
+	i_pstVisuCommData->dynaData_WO_Ex.wU3_RecvCnt=i_pstStGlobalParam->wU3_RecvCnt_FiberMove;
+	i_pstVisuCommData->dynaData_WO_Ex.wU3_TimeoutCnt=i_pstStGlobalParam->wU3_TimeoutCnt_FiberMove;
+	i_pstVisuCommData->dynaData_WO_Ex.wU3_ErrCnt=i_pstStGlobalParam->wU3_ErrCnt_FiberMove;
+	i_pstVisuCommData->dynaData_WO_Ex.wAlarmCode_FiberMove=i_pstStGlobalParam->wAlarmCode_FiberMove;
+	i_pstVisuCommData->dynaData_WO_Ex.wMoveCmdEcho_FiberMove=i_pstStGlobalParam->wMoveCmd_FiberMove;
+	i_pstVisuCommData->dynaData_WO_Ex.wHomeCmdEcho_FiberMove=i_pstStGlobalParam->wHomeCmd_FiberMove;
 #endif
 
 	/**************************************只写@变化比较缓慢***********************************************************************************************/

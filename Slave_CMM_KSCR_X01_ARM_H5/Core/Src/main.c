@@ -30,7 +30,7 @@
 #include "bsp.h"          /* @AI 芯片抽象：按 STM32H562xx 引入 H5 HAL */
 #include "app.h"          /* @AI 共享应用层 App_Run/App_OnTick10ms */
 #include "KesaiAPI.h"     /* GTD_Open */
-#include "usart3_comm.h"  /*@AI 2026.11.04.095820//xi.hy.AI//串口3模块(H5专属):强定义USART3_IRQHandler/TIM4_IRQHandler;无需显式初始化(队列首次中断内自初始化,轮询初始化走app.c的KS_Usart3Modbus_Init,moonboxpro平移) */
+#include "usart3_comm.h"  /*@AI 2026.11.04.095820//xi.hy.AI//串口3模块(H5专属):强定义USART3_IRQHandler/TIM4_IRQHandler;无需显式初始化(队列首次中断内自初始化,通讯初始化走app.c的KS_DataInit_Comm_Ur42)@2026.12.23光纤行走重构版 */
 #include "adc.h"         /* @AI ADC1采样(仅H5, H5工程内文件F4不引用): MX_ADC1_Init/KS_Adc1Poll  liu.yt.AI/2026.12.7.150828/补ADC1头文件引入(moonboxpro_H5平移) |自F4&H5_using合并 2026.12.8 */
 /* USER CODE END Includes */
 

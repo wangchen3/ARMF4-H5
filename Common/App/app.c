@@ -19,6 +19,7 @@
 #include "ks_fb_prosample_v2.h"
 #include "KS_FB_RoundSample.h"/*粗采样处理及显示处理*/
 #include "KS_FB_DACOutCtl.h"/*光纤电眼DAC输出*/
+#include "KS_FB_FiberMove.h"/*@AI 2026.12.16.142847//xi.hy.AI//光纤行走处理(H5) */
 #include "KS_FB_OffsetLightAuto.h"
 #include "calcerr.h"
 #include "calcbase.h"
@@ -53,7 +54,8 @@ static volatile uint16_t g_uiTime_OffsetAutoCtl;
 static volatile uint16_t g_uiTime_xBaseDone_OffsetAutoCtl;
 static volatile uint32_t g_dwRemainTime_OffsetCtl;
 #if BSP_CPU_H5
-static volatile BYTE g_xAdc1SampleTick = 0;/* @AI ADC1采样10ms节拍标志(仅H5): App_OnTick10ms(TIM3中断)
+static volatile uint16_t g_uiTime_FiberMove;//光纤行走处理周期计时
+	static volatile BYTE g_xAdc1SampleTick = 0;/* @AI ADC1采样10ms节拍标志(仅H5): App_OnTick10ms(TIM3中断)
 											每10ms置1, 主循环消费清0后执行ADC采样链; volatile跨流(TIM3写主循环读写)|自F4&H5_using合并 2026.12.8 */
 #endif
 
@@ -134,8 +136,9 @@ void App_OnTick10ms(void)
 	g_uiTime_xBaseDone_OffsetAutoCtl += 10;
 	g_dwRemainTime_OffsetCtl += 10;
 #if BSP_CPU_H5
-	g_wUsart3CommTimer += 10;/*@AI 2026.11.04.095820//xi.hy.AI//串口3 Modbus轮询计时(TIM3节拍,moonboxpro平移) */
-	g_wUsart3TimeoutTimer += 10;/*@AI 2026.11.04.095820//xi.hy.AI//串口3 Modbus帧应答超时计时 */
+	g_uiCycleCommTimer_Ur42 = g_uiCycleCommTimer_Ur42 + 10;//串口3循环通讯计时
+	g_uiTimeOutTimer_Ur42 += 10;//串口3超时计时
+	g_uiTime_FiberMove = g_uiTime_FiberMove + 10;//光纤行走处理计时
 	g_xAdc1SampleTick = 1;/* @AI ADC1采样节拍: 每10ms置1, 主循环消费(执行节奏门控, 不快于10ms)|自F4&H5_using合并 2026.12.8 */
 #endif
 }
@@ -150,7 +153,8 @@ void App_OnExtiPacket(uint16_t i_usPin)
 /*@AI 2026.11.19.153000//xi.hy.AI//整机本地参数上电默认值, 后续新增默认值都放本函数 */
 void KS_InitDefaultParam(StGlobalParam* i_pstStGlobalParam)
 {
-	i_pstStGlobalParam->wFiberBtn2_FiberMove = 0x000Cu;//回零后返回位置/闭环位置功能上电默认打开
+	i_pstStGlobalParam->wBtn2_FiberMove = 0x000C;//回零后返回位置/闭环位置功能上电默认打开
+	i_pstStGlobalParam->wEn_FiberMove = 1;//@AI 2026.12.16.142847//xi.hy.AI//光纤行走伺服上电默认使能
 }
 
 /*@AI 2026.10.10/火眼共享主循环：目标层完成时钟/外设/FPGA初始化后调用 */
@@ -266,7 +270,7 @@ void App_Run(void)
   /*�???活本地采�???? */
   KS_InitSample(byStationId);
 #if BSP_CPU_H5
-  KS_Usart3Modbus_Init();/*@AI 2026.11.04.095820//xi.hy.AI//串口3通讯初始化:4区镜像轮询+TIM4发送延时定时器(moonboxpro平移) */
+  KS_DataInit_Comm_Ur42();//串口3通讯初始化
 #endif
   KS_OLA_BindClock(&g_dwTimeCount_10ms);
   KS_InitDefaultParam(&stStGlobalParam);//整机本地参数上电默认值
@@ -664,21 +668,16 @@ void App_Run(void)
 					stStGlobalParam.rBias_T2,
 					stStGlobalParam.rBrightness_Light_T2);
 
-#if BSP_CPU_H5
-			/*@AI 2026.11.06.143305//xi.hy.AI//批1入口1: 主站光纤行走命令直接解析(原经人机300ms脚本中转, 现wDirAndMode自PDU直达)。
-			 *放xFlag_CopyFromMaster块内=主站PDU新鲜度门控(断链冻结解析防陈旧电平命令重触发, 电机侧由串口3模块
-			 *失联闭环兜底——与"Poll不受xFlag门控"红线不冲突: 那是轮询/停止, 这是命令源新鲜度)。
-			 *换算参数同步(0135/0136→SetConv, <=0兜底6000/40)随解析同拍执行 */
-			KS_Usart3Fiber_ParseMasterCmd(stStGlobalParam.wDirAndMode_FiberMove,
-										   stStGlobalParam.rVel_FiberMove,
-										   stStGlobalParam.rDistanceOut_FiberMove);
-			KS_Usart3Fiber_SetConv(stStGlobalParam.uiPulsePerCycle_FiberMove,
-									stStGlobalParam.rDistancePerCycle_FiberMove);
-#endif
 
 		}
 #if BSP_CPU_H5
-		KS_Usart3Modbus_Poll(&stStGlobalParam);/*@AI 2026.11.04.095820//xi.hy.AI//串口3轮询(内部50ms门控)。评审定案:必须在xFlag_CopyFromMaster块外无条件调用——该标志被主站PDU断链3s清零(comm.c),块内调用会让串口3整体(光纤行走状态机/停止消费/失联判定/四区轮询)随之冻结,速度模式下UR42持续运转且H5侧无停止手段;485人机与UR42两个故障域不共享生死开关(moonboxpro平移) */
+		//@AI 2026.12.16.142847//xi.hy.AI//光纤行走:UR42镜像读到本地 行走处理 本地写到UR42镜像 串口3通讯@放在主站门外,主站断链时电机还有停的手段
+		KsUpdateDataUr42(&stStGlobalParam);//UR42寄存器镜像读到整机参数
+		KS_FB_FiberMove(g_axConnectOk[0]&&xFlag_CopyFromMaster,//人机链路正常:人机通讯在跑且链路通
+			&stStGlobalParam,//整机参数
+			&g_uiTime_FiberMove);//光纤行走处理周期计时
+		KS_SetData_Ur42(&stStGlobalParam);//整机参数写到UR42寄存器镜像
+		KSModbusUr42Comm();//串口3通讯
 
 		/* @AI ADC1 PC2电压(pt100调理信号)采样: 消费App_OnTick10ms的10ms节拍标志(g_xAdc1SampleTick),
 		 * 主循环上下文执行(实际节拍=主循环圈速, 不快于10ms)——每拍推进一步采样(收上拍转换+发起新转换),

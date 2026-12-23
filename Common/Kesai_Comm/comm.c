@@ -1029,18 +1029,22 @@ void KS_FB_FE_COMM_MASTER_OUT(
 		 i_pstStGlobalParam->iStep_HorMove_Use= i_pstStParam_Mailbox_Output->iStep_HorMove_Use;
 		 //2026.03.18.151842 xi.hy
 		 i_pstStGlobalParam->wState_FiberMove= i_pstStParam_Mailbox_Output->wState_FiberMove;
+#if !BSP_CPU_H5/*@AI 2026.12.16.142847//xi.hy.AI//H5行走归ARM:报警 距离 位置 状态机 基准位置是ARM或人机产出的,主站回显不能再盖回来(F4是人机发给主站,照旧) */
 		 i_pstStGlobalParam->wAlarm_FiberMove= i_pstStParam_Mailbox_Output->wAlarm_FiberMove;
 		 i_pstStGlobalParam->rDistanceIn_FiberMove= (float)i_pstStParam_Mailbox_Output->iFiberMoveDistanceIn/10.0;
 	/*@AI 2026.11.18.113000//xi.hy.AI//rPosCur下行覆写恢复(标准照抄, 双ARM合一方案B): 
 	 *标准此行一直在(主站→ARM→人机基准位置显示链, F4老人机在用); 此前1632以"ARM独有真值"为由删除只对H5成立 */
 	i_pstStGlobalParam->rPosCur_FiberMove = (float)i_pstStParam_Mailbox_Output->iPosCur_FiberMove/10.0;
+#endif
 		 /*@AI 2026.11.17.160000//1632: 删除主站下行对rPosCur_FiberMove的覆写——位置是ARM独有真值
 		 * (编码器实时产, modbus485每拍重填), 主站镜像回写属"对端写者"类(纪律9)只会造成周期性瞬间污染;
 		 * 全工程无消费方依赖该下行(StateMechine引用已注释), 移除后真值链单向干净 */
 		 i_pstStGlobalParam->rWaveWidth = (float)i_pstStParam_Mailbox_Output->iWidth_FindMarkCenter/100.0;
+#if !BSP_CPU_H5
 		 i_pstStGlobalParam->iStsSlave_FiberMove = i_pstStParam_Mailbox_Output->iStsSlave_FiberMove;
 		 //2026.05.28.1837034
 		 i_pstStGlobalParam->rFiberMoveBasePosFromSlave = (float)i_pstStParam_Mailbox_Output->iFiberMoveBasePosFromSlave/10.0;
+#endif
 
 	}
 	//2025.11.15.133149精采样数据滤波方式
