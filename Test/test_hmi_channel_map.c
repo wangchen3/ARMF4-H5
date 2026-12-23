@@ -34,7 +34,8 @@ _Static_assert(offsetof(DynaData_WO_485_Ex,wAlarmCode_FiberMove)==EX_OFF(147), "
 _Static_assert(offsetof(DynaData_WO_485_Ex,wMoveCmdEcho_FiberMove)==EX_OFF(148), "通道0148");
 _Static_assert(offsetof(DynaData_WO_485_Ex,wHomeCmdEcho_FiberMove)==EX_OFF(149), "通道0149");
 _Static_assert(offsetof(DynaData_WO_485_Ex,wHwId_FiberMove)==EX_OFF(150), "通道0150");
-_Static_assert(offsetof(DynaData_WO_485_Ex,aRsv_HignComm)==EX_OFF(151), "通道0151起是预留");
+//Yang.zj 2026.12.23.120139 预留起始通道更正为0165(0151~0164已有字段)
+_Static_assert(offsetof(DynaData_WO_485_Ex,aRsv_HignComm)==EX_OFF(165), "通道0165起是预留");
 
 /* 读写区 */
 _Static_assert(offsetof(Data_RW,wState_FiberMove)==RW_OFF(3181), "通道3181");
@@ -46,7 +47,8 @@ _Static_assert(offsetof(Data_RW,iFiberMoveBasePosFromSlave)==RW_OFF(3186), "通�
 _Static_assert(offsetof(Data_RW,wBtn_FiberMove)==RW_OFF(3187), "通道3187");
 _Static_assert(offsetof(Data_RW,wRsv_3188)==RW_OFF(3188), "通道3188(已退役)");
 _Static_assert(offsetof(Data_RW,wBtn2_FiberMove)==RW_OFF(3189), "通道3189");
-_Static_assert(offsetof(Data_RW,awRsv_RdWr)==RW_OFF(3190), "通道3190起是预留");
+//Yang.zj 2026.12.23.120139 预留起始通道更正为3197(3190~3196已有字段)
+_Static_assert(offsetof(Data_RW,awRsv_RdWr)==RW_OFF(3197), "通道3197起是预留");
 
 int main(void)
 {

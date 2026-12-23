@@ -3059,10 +3059,11 @@ void KsUpdateDataRw(uint8_t xHmiToLocal,
 		//@AI 2026.12.16.142526//xi.hy.AI//光纤行走回填(本地→屏):报警两种芯片都是ARM产出 按钮两个字@逻辑清掉的位经这里写回屏
 		i_pstVisuCommData->data_RW.wBtn_FiberMove				=i_pstStGlobalParam->wBtn_FiberMove;
 		i_pstVisuCommData->data_RW.wBtn2_FiberMove				=i_pstStGlobalParam->wBtn2_FiberMove;
+		//Yang.zj 2026.12.23.120139 光纤行走报警字回填改为F4/H5共用
+		i_pstVisuCommData->data_RW.wAlarm_FiberMove					=i_pstStGlobalParam->wAlarm_FiberMove;
 #if !BSP_CPU_H5/*@AI 2026.11.19.134500//公共句提出守卫(wState真双向字两机型同款), 守卫只留F4回填(用户指出的重复句整理+1811原注保留): */
 		/*@AI 2026.11.18.113000//旧字段镜像回填恢复(仅F4分支, 标准代码照抄; iPosCur/iStsSlave/iBasePos
 		 *为老人机写入方向字段, 标准原本就不回填——保持一致) */
-		i_pstVisuCommData->data_RW.wAlarm_FiberMove					=i_pstStGlobalParam->wAlarm_FiberMove;
 		i_pstVisuCommData->data_RW.iDistanceIn_FiberMove					=(int16_t)i_pstStGlobalParam->rDistanceIn_FiberMove*10;
 #else
 			//@AI 2026.12.16.142526//xi.hy.AI//H5行走归ARM:状态机字和基准位置是ARM产出
