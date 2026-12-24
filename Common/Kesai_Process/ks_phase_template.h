@@ -2,6 +2,28 @@
 #define KS_PHASE_TEMPLATE_H_
 
 #include <stdint.h>
+#if defined(USE_HAL_DRIVER)
+#include "bsp_compat.h"
+#endif
+
+//Yang.zj 2026.12.24.135852 波形补全总开关(F4裁掉,H5保留)
+/* 波形补全总开关。0 裁掉模板匹配及误差融合，1 允许主站 dwFlag_Ctl.16 控制。
+ * 关闭时副字段沿用另一路阈值误差，0159 固定为 0。宿主算法测试默认开启。 */
+#ifndef KS_USE_WAVE_COMPLETION
+#if defined(BSP_CPU_F4) && BSP_CPU_F4
+#define KS_USE_WAVE_COMPLETION 0
+#else
+#define KS_USE_WAVE_COMPLETION 1
+#endif
+#endif
+
+#if !KS_USE_WAVE_COMPLETION
+#undef KS_PHASE_REPORT_V_RAW_1
+#undef KS_PHASE_FUSION_ENABLE
+#define KS_PHASE_REPORT_V_RAW_1 0
+#define KS_PHASE_FUSION_ENABLE 0
+#define KS_PHASE_ENABLED(flags) 0
+#else
 
 #define KS_PHASE_SPOT_WIDTH_MM   1.5f
 #define KS_PHASE_SPOT_HEIGHT_MM  3.5f
@@ -104,7 +126,12 @@ void KS_PhaseFusionReset(void);
 #if KS_FUSION_USE_MASTER_PARAM
 /* GLINKII 每轮 5 × 60 ms，连续约 5 轮未更新则直通。 */
 #define KS_FUSION_TIMEOUT_10MS 150u
-void KS_PhaseFusionMasterPoll(uint32_t now, uint8_t fresh95, int16_t ref10, int16_t radius10);
+//Yang.zj 2026.12.24.135852 95号包ξ/融合半径单位改为0.001丝
+/* 95 号报文中的 ξ、r 使用 0.001 丝为一个码。字段仍为 int16_t，
+ * 因此接收门槛的上限受 INT16_MAX 限制。R 与 3×ξ 的允许误差为 0.2 丝。 */
+#define KS_FUSION_PARAM_SCALE 1000
+#define KS_FUSION_PARAM_REL_TOL 200
+void KS_PhaseFusionMasterPoll(uint32_t now, uint8_t fresh95, int16_t ref1000, int16_t radius1000);
 #endif
 
 /* 每个字段都来自本圈参数，按字节比较，不包含逐圈变化的波门位置。 */
@@ -130,4 +157,5 @@ float KS_PhaseFusionProcess(const KsFusionParam *param, const KsFusionKey *key,
                             float errorSilk, uint8_t paused);
 #endif
 
+#endif /* KS_USE_WAVE_COMPLETION */
 #endif

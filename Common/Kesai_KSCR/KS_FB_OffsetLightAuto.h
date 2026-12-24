@@ -5,7 +5,8 @@
 #define KS_FB_OFFSET_LIGHT_AUTO_H
 #include <stdint.h>
 #ifndef KS_USE_OFFSET_LIGHT_AUTO
-#define KS_USE_OFFSET_LIGHT_AUTO 1
+//Yang.zj 2026.12.24.135852 屏蔽新自调(偏移光源自调)
+#define KS_USE_OFFSET_LIGHT_AUTO 0
 #endif
 #if KS_USE_OFFSET_LIGHT_AUTO
 #ifdef __cplusplus

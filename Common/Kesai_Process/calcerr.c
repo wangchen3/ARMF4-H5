@@ -14,6 +14,7 @@
 #include "ks_somefunc.h"
 #include "ks_phase_template.h"
 
+#if KS_USE_WAVE_COMPLETION
 KsPhaseShadow g_stKsPhaseShadow;
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -126,6 +127,7 @@ static KsPhaseShadow phase_shadow_result(const StCalcParam_In *input, const StCa
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
 #endif
+#endif /* KS_USE_WAVE_COMPLETION */
 
 //extern StCalcParam_Use_New stStCalcParam_Use_New;
 uint16_t auiFSampData_Filtered[1500];//滤波后的数据
@@ -1364,10 +1366,12 @@ int16_t KS_CalcError_ARC(uint16_t *i_puiFSampleDataSa1, uint16_t *i_puiFSampleDa
 	pstStCalcParam_Out->aiHerror_Gate[0]= (int16_t)pstStCalcParam_In->alrHerrRes_2[0];
 	pstStCalcParam_Out->aiHerror_Gate[1]= (int16_t)pstStCalcParam_In->alrHerrRes_2[1];
 
+#if KS_USE_WAVE_COMPLETION
 	/* 旁路只读本圈数据。旧误差缓冲、丢标状态和主站输出均由原链路生成。 */
 	if (!KS_PHASE_ENABLED(pstStCalcParam_In->Flag_Ctl.dwFlag))
 		return 1;
 	g_stKsPhaseShadow = phase_shadow_result(pstStCalcParam_In, pstStCalcParam_Out);
+#endif
 
 	return 1;
 }

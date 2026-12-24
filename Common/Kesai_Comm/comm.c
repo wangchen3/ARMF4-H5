@@ -971,6 +971,7 @@ void KS_FB_FE_COMM_MASTER_OUT(
 		i_pstStGlobalParam->iGateSaEx 						= i_pstStParam_Mailbox_Output->iGateSaEx;
 		i_pstStGlobalParam->rAdjust_V 						= i_pstStParam_Mailbox_Output->rAdjust_V;
 		i_pstStGlobalParam->rAdjust_H 						= i_pstStParam_Mailbox_Output->rAdjust_H;
+#if KS_USE_WAVE_COMPLETION
 		/* 即使两次精采样之间关掉又打开，也不能沿用上次补全的匹配结果或历史。 */
 		if (KS_PHASE_ENABLED(i_pstStGlobalParam->dwFlag_Ctl ^ i_pstStParam_Mailbox_Output->dwFlag_Ctl))
 		{
@@ -979,6 +980,7 @@ void KS_FB_FE_COMM_MASTER_OUT(
 			KS_PhaseFusionReset();
 #endif
 		}
+#endif
 		i_pstStGlobalParam->dwFlag_Ctl 						= i_pstStParam_Mailbox_Output->dwFlag_Ctl;
 		//2026.5.27.102840//双极性根据设备类型区分
 		if(i_pstStGlobalParam->xFlag_SlaveUseCmm_Pro)//使用月光宝盒Pro，默认双极性

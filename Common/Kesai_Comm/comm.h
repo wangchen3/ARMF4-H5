@@ -203,8 +203,9 @@ typedef struct
 	uint8_t byOuterCoff;//外滑窗系数 *10
 	uint8_t byInnerCoff;//内滑窗系数 *10
 
-	int16_t iWA_RefJitter_Grp;  // 本系参考跳动，单位 0.1 丝
-	int16_t iWA_FuseRadius_Grp; // 本系融合半径，单位 0.1 丝
+	//Yang.zj 2026.12.24.135852 95号包ξ/融合半径单位改为0.001丝
+	int16_t iWA_RefJitter_Grp;  // 本系参考跳动，单位 0.001 丝
+	int16_t iWA_FuseRadius_Grp; // 本系融合半径，单位 0.001 丝
 	uint8_t abyRsv_95[15];
 	//全自动套印 删除iKcode_Mark_Interval和iTaps_Mark_Interval 添加aiCurModeMidPoint-> byOuterCoff  41+4-26=19
 	//美化 xRsMorphFilter->abyRsMorphFilter_Rsv 46-5=41

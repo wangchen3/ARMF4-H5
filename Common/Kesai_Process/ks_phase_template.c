@@ -1,4 +1,5 @@
 #include "ks_phase_template.h"
+#if KS_USE_WAVE_COMPLETION
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
@@ -437,7 +438,7 @@ typedef enum { WA_WAIT, WA_READY, WA_ZERO, WA_INVALID, WA_TIMEOUT } KsMasterStat
 static KsMasterState masterState;
 static uint32_t last95;
 
-void KS_PhaseFusionMasterPoll(uint32_t now, uint8_t fresh95, int16_t ref10, int16_t radius10)
+void KS_PhaseFusionMasterPoll(uint32_t now, uint8_t fresh95, int16_t ref1000, int16_t radius1000)
 {
     if (masterState != WA_WAIT && masterState != WA_TIMEOUT &&
         (uint32_t)(now - last95) >= KS_FUSION_TIMEOUT_10MS)
@@ -449,19 +450,20 @@ void KS_PhaseFusionMasterPoll(uint32_t now, uint8_t fresh95, int16_t ref10, int1
     if (!fresh95) return;
     last95 = now;
 
-    /* PLC 筛选 1 <= ref < 50，R = 3*ref。两项分别取整，允许 2 个码的偏差。
-     * 旧主站的预留字节和越界值不能直接作为参数使用。 */
-    const int delta = radius10 - 3 * ref10;
-    if (ref10 >= 10 && ref10 <= 500 && radius10 >= 30 && radius10 <= 1500 &&
-        delta >= -2 && delta <= 2)
+    /* PLC 筛选 1 <= ref < 50，R = 3*ref。当前字段已改为 0.001 丝/码，
+     * 两项分别取整，允许 0.2 丝的偏差。正值上限受 int16_t 报文字段限制。 */
+    const int delta = radius1000 - 3 * ref1000;
+    if (ref1000 >= KS_FUSION_PARAM_SCALE && ref1000 <= INT16_MAX &&
+        radius1000 >= 3 * KS_FUSION_PARAM_SCALE && radius1000 <= INT16_MAX &&
+        delta >= -KS_FUSION_PARAM_REL_TOL && delta <= KS_FUSION_PARAM_REL_TOL)
     {
-        fusionParam = (KsFusionParam){ref10 * 0.1f, radius10 * 0.1f};
+        fusionParam = (KsFusionParam){ref1000 / (float)KS_FUSION_PARAM_SCALE, radius1000 / (float)KS_FUSION_PARAM_SCALE};
         masterState = WA_READY;
         return;
     }
 
     /* 0/0 表示停机或主站预热。只在进入该状态时清一次，随后允许并行积累。 */
-    const KsMasterState state = (ref10 == 0 && radius10 == 0) ? WA_ZERO : WA_INVALID;
+    const KsMasterState state = (ref1000 == 0 && radius1000 == 0) ? WA_ZERO : WA_INVALID;
     if (masterState != state) KS_PhaseFusionReset();
     masterState = state;
     fusionParam = (KsFusionParam){0};
@@ -563,3 +565,5 @@ float KS_PhaseFusionProcess(const KsFusionParam *param, const KsFusionKey *key,
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
 #endif
+
+#endif /* KS_USE_WAVE_COMPLETION */

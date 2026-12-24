@@ -48,8 +48,11 @@
 #define KS_SMALL_SIGNAL_MASK(flags) ((uint8_t)(((uint32_t)(flags) >> 13) & 3u))
 //Yang.zj 2026.12.21.154911 新款月光宝盒PRO极性处理(1=新款月光宝盒PRO 0=旧款)
 #ifndef KS_NEW_MOONBOX_PRO
-#define KS_NEW_MOONBOX_PRO	0
+#define KS_NEW_MOONBOX_PRO	1
 #endif
+
+//Yang.zj 2026.12.24.135852 全自动套印总开关(markDetection.h已不再定义,缺它时app.c调用点被编掉)
+#define USE_MARK_DETECTION  1
 #define KS_MOONBOX_PRO_MIRROR_R(p, eye) \
 	((p)->xFlag_SlaveUseCmm_Pro && GET_CUR_CHANNEL_RGB((p)->bySignalSelect, eye) == CURR_VISU_R)
 //Yang.zj 2026.12.23.145949 R偏移镜像起点改为3.4V(R偏移数字与其他色一致)
@@ -100,7 +103,9 @@
 //2026.12.23 xifix现场修复合入
 //光纤行走改动:回零完成后按停止不再自动返回/回零超时不再报基准位置和返回/回零中途被取消后不再误触发返回/F4定长距离回显改成四舍五入
 //Yang.zj 2026.12.23.151009 新款PRO的R偏移镜像起点由5V改为3.4V(R偏移数字与其他色一致)
-#define DWVERSION 3226122315
+//Yang.zj 2026.12.24.135852 屏蔽新自调,新月光宝盒PRO开启,F4裁掉波形补全,95号包ξ/r改0.001丝
+#define DWVERSION 3226122319
+//#define DWVERSION 3226122315
 //#define DWVERSION 3226122312
 //#define DWVERSION 3226122217
 //#define DWVERSION 3226122210

@@ -470,7 +470,8 @@ void App_Run(void)
 			if(stStGlobalParam.xFlag_SlaveUseCmm_Pro)
 			{
 				GT_RN_SampleGetFineData( pbyFineData1, pbyFineData2, &iFineSampleFlag );
-#if KS_NEW_MOONBOX_PRO
+#if KS_NEW_MOONBOX_PRO && USE_PROSAMPLE_V2
+				/* V2 仍在此镜像，旧版已将镜像合并到精采样双极性转换。 */
 				if (iFineSampleFlag == 1)
 				{
 					const int32_t bytes = (int32_t)stStGlobalParam.iGateWidthFinePt_Act * 2;

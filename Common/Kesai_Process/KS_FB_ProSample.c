@@ -55,8 +55,6 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	uint8_t byTemp;
 	uint8_t xFlag_HorEn = 0;//横向开关
 	uint8_t byInclNegative10vSignal =0;
-	int16_t* piItem1;
-	int16_t* piItem2;
 
 //	uint8_t xFlag_Follow_Other_V = FALSE;//纵向跟任意色
 //	uint8_t xFlag_Follow_Other_H = FALSE;//横向跟任意色2023.4.25.161302
@@ -73,7 +71,6 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	int16_t phaseErrorSilk = gc_iValueReferToLost;
 #endif
 #endif
-	int16_t iGateWidthFinedPt;
 
 	// Yang.zj + 传递宽度信号初始化
 	static uint8_t xFlagTrigger = 0;           // 触发标志
@@ -85,22 +82,29 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 	//byInclNegative10vSignal = GetBit_DWORD(i_pstStGlobalParam->dwFlag_Ctl,9);//获取双极性开关标志
 	// 2025.7.28.162708|wei.n|+
 	stStCalcParam_In.Flag_Ctl.dwFlag=i_pstStGlobalParam->dwFlag_Ctl;
+#if KS_USE_WAVE_COMPLETION
 	const uint8_t phaseEnabled = KS_PHASE_ENABLED(stStCalcParam_In.Flag_Ctl.dwFlag);
+#endif
 
 	byInclNegative10vSignal= stStCalcParam_In.Flag_Ctl.Bits32_Sets.Type_Sensor;
-	if( byInclNegative10vSignal )												/* 处理±10V电眼信号 */
+	//Yang.zj 2026.12.24.135852 R通道翻转并入精采样双极性转换(与原取数后翻转等价)
+	/* 双极性转换翻转符号位，新款 PRO 的 R 通道额外翻转全部位。
+	 * 合并后双极性 R 用 0x7FFF，其余用 0x8000。单极性仅做必要的 R 镜像。 */
+	uint16_t maskT1 = byInclNegative10vSignal ? 0x8000u : 0u;
+	uint16_t maskT2 = maskT1;
+#if KS_NEW_MOONBOX_PRO
+	if (KS_MOONBOX_PRO_MIRROR_R(i_pstStGlobalParam, 1)) maskT1 ^= 0xFFFFu;
+	if (KS_MOONBOX_PRO_MIRROR_R(i_pstStGlobalParam, 2)) maskT2 ^= 0xFFFFu;
+#endif
+	if (maskT1 || maskT2)
 	{
-		piItem1 = (int16_t*)i_puiFineData1;
-		piItem2 = (int16_t*)i_puiFineData2;
-		//这里应该用实际的采样总点数2025.11.15.091143
-		iGateWidthFinedPt= i_pstStGlobalParam->iGateWidthFinePt_Act;
-		for( iN=0; iN<iGateWidthFinedPt; iN++ )
+		uint16_t *t1 = i_puiFineData1;
+		uint16_t *t2 = i_puiFineData2;
+		int32_t remaining = i_pstStGlobalParam->iGateWidthFinePt_Act;
+		while (remaining-- > 0)
 		{
-			*piItem1 = *piItem1 + 32768;
-			piItem1 = piItem1 + 1;
-
-			*piItem2 = *piItem2 + 32768;
-			piItem2 = piItem2 + 1;
+			*t1++ ^= maskT1;
+			*t2++ ^= maskT2;
 		}
 	}
 	//标志位|门内基线|极性
@@ -294,6 +298,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 		}
 		else
 		{
+#if KS_USE_WAVE_COMPLETION
 			if (phaseEnabled)
 			{
 				KsPhaseTemplateDirection direction = KS_PHASE_TEMPLATE_UNSUPPORTED;
@@ -314,6 +319,7 @@ void KS_FB_ProSample(StParam_PDU_Up* i_pstStParam_PDU_Up,
 				KS_PhaseTemplatePrepare(direction,
 						stStCalcParam_In.i_iMarkVLen, stStCalcParam_In.i_iMarkHLen);
 			}
+#endif
 			//重新调用新的计算误差
 			const int16_t iCalcResult = KS_CalcError_ARC(
 					i_puiFineData1,
